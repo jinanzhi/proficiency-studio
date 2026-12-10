@@ -4,7 +4,7 @@
 
 A lightweight Electron local multi-engine AI workbench with project chats, speculative decoding for compatible models/engines, local Stable Diffusion and a Python toolkit for documents, SVG, audio and automation. Heavy engines and weights are optional; external AI providers can be configured in the app.
 
-**macOS is currently community-validated / awaiting community verification, not officially release-tested.** The interface supports zh-CN and en. Switch languages in Appearance or with the language button in Settings; the preference is saved without restarting. Non-Windows model tool lists exclude Windows desktop automation and expose shell commands as run_shell. macOS uses native title-bar buttons.
+**macOS is currently awaiting community verification, not officially release-tested.** The interface supports zh-CN and en. Switch languages in Appearance or with the language button in Settings; the preference is saved without restarting. Non-Windows model tool lists exclude Windows desktop automation and expose shell commands as run_shell. macOS uses native title-bar buttons.
 
 ## Development (Windows and macOS)
 
