@@ -2,40 +2,109 @@
 
 # Proficiency Studio
 
-A lightweight Electron local multi-engine AI workbench with project chats, speculative decoding for compatible models/engines, local Stable Diffusion and a Python toolkit for documents, SVG, audio and automation. Heavy engines and weights are optional; external AI providers can be configured in the app.
+[[https://img.shields.io/badge/License-MIT-blue.svg]](LICENSE)
+[[https://img.shields.io/badge/Node.js-22.13%2B-339933.svg]](https://nodejs.org/)
+[[https://img.shields.io/badge/Electron-Zero%20Bundler-47848F.svg]](https://www.electronjs.org/)
+[[https://img.shields.io/badge/UI-English%20%7C%20%E4%B8%AD%E6%96%87-orange.svg]](#)
 
-**macOS is currently awaiting community verification, not officially release-tested.** The interface supports zh-CN and en. Switch languages in Appearance or with the language button in Settings; the preference is saved without restarting. Non-Windows model tool lists exclude Windows desktop automation and expose shell commands as run_shell. macOS uses native title-bar buttons.
+**A lightweight, zero-bundler local AI Agent workbench built and battle-tested on consumer hardware (Windows iGPU / 32 GB unified-memory laptops).**
 
-## Development (Windows and macOS)
+Most desktop AI clients are thin API wrappers with basic RAG. **Proficiency Studio** is built for people who actually run modern MoE models locally and want a single, fast workspace that handles multi-engine speculative decoding, VRAM-aware local image generation, hybrid search, and Python document/creative automation—without Docker, heavy frontend build chains, or cloud lock-in.
 
-Install Node.js 22.13+ (needed by tests), npm and Python 3. Native module builds may require Visual Studio C++ Build Tools on Windows or Xcode Command Line Tools on macOS.
+> **Platform & Maintenance Note**
+> Primary development and daily testing happen on **Windows + Vulkan iGPU (32 GB unified memory)**. Cross-platform support for **macOS** (native titlebar, Metal-ready `llama-server` discovery, `npm run build:mac`) is implemented and awaits community testing and PRs. Heavy engines and weights are optional—you can also run purely with OpenAI-compatible cloud APIs.
+
+---
+
+## Why Proficiency Studio?
+
+- **Model-Aware Multi-Engine & Speculative Decoding**
+  - Automatically adapts engine routing and speculative decoding per model family: **Native MTP** (e.g., Qwen3.6 / Qwen4), **External MTP Drafters** (Gemma 4), **DSpark** (Inkling / MiniMax), and **DFlash2** (Raon).
+  - Scans all split GGUF shards (`00001..N`) to detect lazy embedding tables (`per_layer_token_embd` / `ple_ngram_embd`) and automatically applies `--load-mode none --lazy-mode on` + CPU offload to prevent OOM on consumer RAM.
+  - Remembers draft depth, soft-accept `gamma`, LoRA adapters, and vision projectors (`mmproj`) **per base model**, with one-click mount/unload to reclaim RAM instantly.
+
+- **Local Full-Stack Creation Loop**
+  - **Local Stable Diffusion (`stable-diffusion.cpp`)**: Automatically unloads large LLMs to free VRAM/RAM before painting, supports DMD2 / Hyper-SD speed LoRAs, TAESDXL, Flash Attention, and 1.5× Hi-Res Fix with full metadata inspection.
+  - **Hybrid Web Search + Local RAG**: Built-in web search (plus optional Tavily / Bocha), CPU Embedding + BM25 hybrid retrieval, optional local reranker, and verbatim paginated reading for long attachments.
+  - **Built-in Python Toolkits**: Generate and preview **Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), PDF, SVG, interactive HTML apps, WAV/MIDI audio**, and optional Blender / desktop automation—all rendered directly in chat.
+
+- **Engineering Discipline, Not a Weekend Demo**
+  - Zero-bundler Electron + Vanilla JS + SQLite architecture—instant startup, easy to read and hack.
+  - Live **English / 简体中文** UI switching (no restart required), 8 curated light/dark themes, SillyTavern V2/V3 character card support, conversation handoff summaries, and a recoverable Recycle Bin.
+  - Backed by **100+ automated Node unit tests** covering runtime scheduling, tool protocols, context compaction, generation options, and i18n.
+
+---
+
+## Quick Start (Windows & macOS)
+
+### Prerequisites
+- **Node.js 22.13+** (required for built-in `node:sqlite` and tests)
+- **Python 3** (for document/creative kits; on Windows, use a real Python installation rather than the Microsoft Store stub)
+- Native build tools for `npm run rebuild`: Visual Studio C++ Build Tools (Windows) or Xcode Command Line Tools (macOS)
 
 ```sh
-cd desktop
+git clone [https://github.com/jinanzhi/proficiency-studio.git](https://github.com/jinanzhi/proficiency-studio.git)
+cd proficiency-studio/desktop
 npm ci
 npm run rebuild
 npm start
 ```
 
-Run the same commands on both platforms. Build on the target OS with npm run build:win or npm run build:mac. Output is dist. Signing/notarization credentials are not included. Native dependencies must match the target CPU and Electron ABI.
+### Building & Testing
 
-Run all tests with `npm test`. A real Python 3 interpreter must be available; Windows Store aliases are insufficient. Select one using PROFICIENCY_PYTHON if needed. For restricted environments, point TEMP and TMP to a writable scratch directory outside this source tree. Tests require Node's built-in SQLite.
+```sh
+# Run unit tests (set PROFICIENCY_PYTHON if you use a custom Python path)
+npm test
 
-## Data and configuration
+# Package for your current OS (output goes to desktop/dist)
+npm run build:win   # Windows
+npm run build:mac   # macOS
+```
 
-By default all runtime data lives under Electron's OS userData directory (the application-specific folder in the user's application-data location). Set PROFICIENCY_ROOT to choose a writable directory. Models go into its models subdirectory; adapters into loras; optional engines into apps. Runtime configuration is data/runtime.json under that root. Configure external provider credentials in the app. Do not commit your data root, credentials, generated documents or character cards. No personal cards are bundled. File-tool trash is recoverable under data/agent_trash.
+> Switch between **English** and **中文** anytime via **Settings → Appearance → Interface Language** or the `EN / 中文` button in the top-right corner of Settings.
 
-## Optional heavy dependencies
+---
 
-- [llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases): use a binary matching your OS/CPU/backend. Put llama-server.exe (Windows) or llama-server (macOS) and companion libraries under apps/llama in the data root, or set LLAMA_BIN. Use Metal on supported Macs; select a supported Windows CPU/GPU build. Specialized models may require their own engine builds.
-- [stable-diffusion.cpp releases](https://github.com/leejet/stable-diffusion.cpp/releases): put sd-cli.exe or sd-cli and required libraries under apps/sd. Put weights under models/sd; follow upstream model-specific VAE/text encoder instructions. Check upstream hardware compatibility before downloading.
-- [Official Qwen GGUF example](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF): place a complete GGUF under models and select it in the app. Obtain other weights from their original publishers and follow their licenses. Vision projectors, draft models and LoRAs must match the base model. Speculative decoding is optional and depends on actual engine support; no speedup is guaranteed.
-- [Python](https://www.python.org/downloads/) and optional Python packages: lightweight scripts are included, third-party packages are installed separately. [Blender](https://www.blender.org/download/) is optional; BLENDER_BIN selects its executable.
+## Data Root Directory Layout
 
-## License
+By default, runtime data is stored in Electron's OS `userData` directory. Set `PROFICIENCY_ROOT` to use a custom portable folder.
 
-Project code is MIT; third-party components retain their licenses. Lucide notice is in desktop/LICENSE-Lucide.txt. Engines, model weights and Python dependencies are not relicensed or bundled by this repository.
+```text
+<PROFICIENCY_ROOT>/
+├── apps/
+│   ├── llama/          # llama-server(.exe) + companion DLLs/dylibs (or set LLAMA_BIN)
+│   └── sd/             # sd-cli(.exe) + companion libraries (optional, for local SD)
+├── models/
+│   ├── *.gguf          # Local LLM weights & matching mmproj files
+│   ├── drafters/       # Optional MTP / DSpark / DFlash2 draft models
+│   ├── sd/             # Optional Stable Diffusion checkpoints
+│   ├── sd_loras/       # Optional SD speed/style LoRAs (+ optional .txt trigger notes)
+│   └── sd_vae/         # Optional TAESDXL / VAE files
+├── loras/              # Optional LLM GGUF LoRA adapters
+└── data/               # SQLite DB, runtime.json, attachments, agent_trash (never commit)
+```
 
+---
+
+## Optional Heavy Dependencies
+
+None of these are bundled in the repository. Add only what you need, or skip them and configure any OpenAI-compatible API inside **Settings → Models**.
+
+| Component | Purpose | Where to Get |
+| :--- | :--- | :--- |
+| **llama.cpp** | Local GGUF inference (Vulkan / CUDA / Metal / CPU) | [ggml-org/llama.cpp releases](https://github.com/ggml-org/llama.cpp/releases) |
+| **stable-diffusion.cpp** | Local image generation (`sd-cli`) | [leejet/stable-diffusion.cpp releases](https://github.com/leejet/stable-diffusion.cpp/releases) |
+| **GGUF Models** | Local LLMs (start small or bring 30B+ MoE) | e.g. [Qwen3-0.6B-GGUF](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF) or original publishers |
+| **Python 3 / Blender** | Office/SVG/Audio kits & optional 3D bridge (`BLENDER_BIN`) | [python.org](https://www.python.org/downloads/) · [blender.org](https://www.blender.org/download/) |
+
+> **Notes**: Vision projectors (`mmproj`), draft models, and LoRAs must match the exact base model architecture. Speculative decoding speedups depend on your engine build and hardware.
+
+---
+
+## Contributing & License
+
+- **PRs welcome**, especially for macOS / Linux verification, CUDA / ROCm / Metal backend tuning, and new model family profiles.
+- **License**: Project source code is licensed under [MIT](LICENSE). Lucide icon license is in `desktop/LICENSE-Lucide.txt`. External engines, model weights, and third-party Python packages retain their own licenses and are not bundled.
 ## Model startup
 
 Cold startup waits up to 300 seconds. Embedding-table detection scans the first 12 MiB of each available GGUF shard, including later shards, before enabling compatible-engine lazy-load options. This is not sequential on-demand loading of whole shards; the engine opens the complete model. Large models may still take longer than the timeout.
