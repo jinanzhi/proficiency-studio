@@ -9,7 +9,7 @@ const ragEngine=require('./rag-engine.cjs');
 const {streamAnswer}=require('./chat-stream.cjs');
 const {extractLeakedToolCalls,formatToolTrace,pruneStaleToolMessages,compactToolResult}=require('./lib/tool-protocol.cjs');
 const {canonicalToolName,validateHtmlInlineJs,sdReady,generateImage,readImageRecord,validateRefinePath,BUILTIN_TOOLS,getSdLoraOptions,findTaesd,isToolEnabled,getToolDefinitions,toolSystemPrompt,auditAndRepairSvg,renderSvg,renderHtml,previewOfficeFile,executeTool}=require('./tools.cjs');
-const {buildRoleplaySystem,RoleplayStore}=require('./roleplay.cjs');
+const {buildRoleplaySystem,prefixRoleplayTurn,RoleplayStore}=require('./roleplay.cjs');
 
 function parseToolCommand(args){try{return (typeof args==="string"?JSON.parse(args):args)?.command;}catch{return undefined;}}
 
@@ -120,7 +120,7 @@ function setupWorkspace(root,runtime){
         const sessionAttachmentIds=[...new Set([...session.messages.flatMap(m=>(m.attachments||[]).map(a=>typeof a==='string'?a:a?.id)),...attachmentIds.map(a=>typeof a==='string'?a:a?.id)].filter(Boolean))];
         const history=await Promise.all(session.messages.filter(m=>['done','interrupted'].includes(m.status)&&(m.content||m.attachments.length)).map(async m=>({id:m.id,role:m.role,content:boundaryIndex>=0&&session.messages.indexOf(m)<=boundaryIndex?m.content:await attachments.smartContent(m.content,m.attachments,{images:false,maxTextTokens:histAttachBudget,countTextTokens:t=>tokenCounter.textTokens(t),query:text,agentReader,root,useRag:effectiveTools.local_kb!==false})})));
         const currentInstruction=previous?['继续上次任务。以续接记录里的剩余待办为本轮任务。','已改文件是已完成成果。除非剩余待办明确要求更改该文件，否则无需再次修改。',...(previous.pending.length?['请现在依次完成：',...previous.pending.map(item=>'• '+item),'全部完成后用 update_multistep_todo 清空待办，再汇报结果。']:[])].join('\n'):text;
-        let userContent=await (async()=>{digesting=true;try{return await attachments.smartContent(currentInstruction,attachmentIds,{images:visionEnabled,maxTextTokens:currentAttachBudget,countTextTokens:t=>tokenCounter.textTokens(t),query:text,complete,blockTokens:3000,agentReader,root,useRag:effectiveTools.local_kb!==false,onProgress:info=>emit({sessionId:id,type:'digesting',...info})});}finally{digesting=false;}})();
+        let userContent=await (async()=>{digesting=true;try{return await attachments.smartContent(prefixRoleplayTurn(rpProject?.card,currentInstruction),attachmentIds,{images:visionEnabled,maxTextTokens:currentAttachBudget,countTextTokens:t=>tokenCounter.textTokens(t),query:text,complete,blockTokens:3000,agentReader,root,useRag:effectiveTools.local_kb!==false,onProgress:info=>emit({sessionId:id,type:'digesting',...info})});}finally{digesting=false;}})();
         history.push({id:userId,role:'user',content:userContent});
         const toolTokens=toolDefs.length?estimateText(JSON.stringify(toolDefs)):0;const context=await prepareContext({messages:history,system,previous:session.context,limit,maxTokens,compress:config.autoCompact!==false,complete,tokenCounter,visionEnabled,toolTokens,
           onChunk:(chunk,state)=>store.saveContextChunk(id,chunk,state),recall:async request=>{
