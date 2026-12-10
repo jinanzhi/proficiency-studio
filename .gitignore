@@ -1,0 +1,17 @@
+# Local/private data and generated artifacts
+node_modules/
+data/
+models/
+loras/
+apps/
+dist/
+.env
+.env.*
+!.env.example
+*.db
+*.db-*
+*.sqlite*
+*.log
+__pycache__/
+*.pyc
+.DS_Store

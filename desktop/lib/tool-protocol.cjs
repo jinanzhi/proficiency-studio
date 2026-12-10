@@ -1,0 +1,125 @@
+function resolveRoundToolChoice(){
+  return 'auto';
+}
+
+function extractLeakedToolCalls(raw,allowed){
+  if(!raw||!Array.isArray(allowed)||!allowed.length)return null;
+  const allowSet=new Set(allowed);
+  const found=[];
+  let cleaned=raw;
+  const tryObj=(obj)=>{
+    if(!obj||typeof obj!=='object'||Array.isArray(obj))return false;
+    const fn=obj.name||obj.action||obj.tool;
+    if(!fn&&(allowSet.has('sd_paint_png')||allowSet.has('generate_image'))&&((typeof obj.prompt==='string'&&obj.prompt.trim()&&['loras','negative_prompt','upscale','cfg_scale','steps','sampler','width','height','source_attachment'].some(k=>k in obj))||obj.source_latest===true||(obj.upscale===true&&obj.source_attachment))){
+      found.push({id:'rescued_'+found.length,type:'function',function:{name:allowSet.has('sd_paint_png')?'sd_paint_png':'generate_image',arguments:JSON.stringify(obj)}});
+      return true;
+    }
+    if(typeof fn!=='string'||!allowSet.has(fn))return false;
+    const argsObj=obj.arguments||obj.parameters||obj.params||obj.args;
+    const argStr=typeof argsObj==='string'?argsObj:JSON.stringify(argsObj&&typeof argsObj==='object'?argsObj:{});
+    found.push({id:'rescued_'+found.length,type:'function',function:{name:fn,arguments:argStr}});
+    return true;
+  };
+  for(let i=0;i<raw.length;i++){
+    if(raw[i]!=='{')continue;
+    let depth=0,inStr=false,escCh=false,end=-1;
+    for(let j=i;j<raw.length&&j<i+12000;j++){
+      const ch=raw[j];
+      if(inStr){if(escCh)escCh=false;else if(ch==='\\')escCh=true;else if(ch==='"')inStr=false;}
+      else{if(ch==='"')inStr=true;else if(ch==='{')depth++;else if(ch==='}'){depth--;if(depth===0){end=j;break;}}}
+    }
+    if(end>i){
+      const slice=raw.slice(i,end+1);
+      try{
+        const parsed=JSON.parse(slice);
+        if(tryObj(parsed)){cleaned=cleaned.replace(slice,'');i=end;}
+      }catch{}
+    }
+  }
+  if(!found.length)return null;
+  cleaned=cleaned.replace(/```(?:json)?\s*```/gi,'').replace(/<\/?tool_call>/gi,'').trim();
+  return {toolCalls:found,cleaned};
+}
+
+function formatToolTrace(rawName,rawArgs,res,canonicalToolName){
+  const name=canonicalToolName?canonicalToolName(rawName):rawName;
+  let a={};try{a=typeof rawArgs==='string'?JSON.parse(rawArgs||'{}'):(rawArgs||{});}catch{}
+  if(res?.need_lora_guide)return `• 补充 LoRA 触发词说明 → 准备重新生图`;
+  const err=res?.error?`失败（${String(res.error).slice(0,80)}）`:(res?.denied?'用户已拒绝':'');
+  if(err)return `• 调用 ${name} → ${err}`;
+  if(name==='web_search'){
+    const qs=Array.isArray(a.queries)&&a.queries.length?a.queries.join(' / '):(a.query||'');
+    const n=Array.isArray(res?.results)?res.results.length:(Array.isArray(res?.groups)?res.groups.reduce((s,g)=>s+(g.results?.length||0),0):0);
+    const af=Number(res?.auto_fetched||0);
+    return `• 联网搜索「${String(qs).slice(0,50)}」 → 找到 ${n} 条线索${af?`，已自动精排 ${af} 篇正文`:''}`;
+  }
+  if(name==='fetch_webpage'){
+    const ids=Array.isArray(a.ids)?a.ids.map(x=>'#'+x).join(', '):(a.url?'指定网址':'');
+    const total=Array.isArray(res?.pages)?res.pages.length:(res?.content?1:0);
+    const okN=Array.isArray(res?.pages)?res.pages.filter(p=>p&&p.content).length:(res?.content?1:0);
+    return `• 读取网页正文（${ids||'目标页'}） → 提取 ${total>1?`${okN}/${total}`:okN} 篇内容`;
+  }
+  if(name==='search_kb'||name==='search_attachment'){
+    const q=Array.isArray(a.queries)?a.queries.join(' / '):(a.query||'');
+    const n=Array.isArray(res?.hits)?res.hits.length:(Array.isArray(res?.matches)?res.matches.length:(Array.isArray(res?.results)?res.results.reduce((s,r)=>s+(r?.matches?.length||0),0):0));
+    return `• 检索${name==='search_kb'?'本地知识库':'会话附件'}「${String(q).slice(0,40)}」 → 命中 ${n} 段`;
+  }
+  if(name==='generate_image'){
+    const modelInfo=res?.model?`${res.model} · `:'';
+    const loraInfo=Array.isArray(res?.loras)&&res.loras.length?`，LoRA：${res.loras.join(', ')}`:'';
+    return `• 调用本地 SD 生图（${modelInfo}${res?.width||a.width||832}×${res?.height||a.height||1216}${loraInfo}） → ${res?.ok?'已生成图片':'未产出'}`;
+  }
+  if(name==='render_svg'||name==='render_html')return `• 渲染${name==='render_svg'?'SVG 矢量图':'HTML 交互页'}${a.title?'「'+String(a.title).slice(0,30)+'」':''} → 已完成`;
+  if(name==='run_python'){
+    const failed=res?.ok===false||(Number.isInteger(res?.exitCode)&&res.exitCode!==0);
+    const fc=Array.isArray(res?.files)?res.files.length:0;
+    const brief=failed&&res?.error_summary?`（${String(res.error_summary).slice(0,70)}）`:'';
+    return `• 执行本地 Python 脚本 → ${failed?'运行报错'+brief:'执行完成'}${!failed&&fc?`（产出 ${fc} 个文件）`:''}`;
+  }
+  if(name==='manage_files')return `• 文件管理 ${a.action||''}（${Array.isArray(a.items)?a.items.length+' 项':(a.path||'')}） → ${res?.ok===false?'失败':'完成'}`;
+  if(name==='browser_control')return `• 浏览器操控 ${a.action||''}${a.url?'（'+String(a.url).slice(0,40)+'）':(a.ref?'（'+a.ref+'）':'')} → ${res?.ok===false?'失败':'完成'}`;
+  if(name==='desktop_gui')return `• 桌面操控 ${a.action||''}${a.window_title?'（'+String(a.window_title).slice(0,30)+'）':''} → ${res?.ok===false?'失败':'完成'}`;
+  if(name==='read_file'||name==='edit_file'||name==='search_files'||name==='run_shell'){
+    const target=a.path||a.file_id||a.query||a.command||'';
+    return `• 本地操作 ${name}${target?'（'+String(target).slice(0,40)+'）':''} → ${res?.ok===false?'失败':'完成'}`;
+  }
+  if(name==='get_tool_guide')return `• 查阅工具速查（${a.topic||''}${a.skill?' / '+a.skill:''}） → ${res?.ok===false?'未找到':'已加载'}`;
+  if(name==='tool_search')return `• 检索扩展工具/技能（${String(a.query||'').slice(0,30)}） → 命中 ${Array.isArray(res?.matches)?res.matches.length:0} 项`;
+  if(name==='inspect_attachment_image')return `• 查看文档内嵌插图（#${a.image_index||1}${res?.total_images?' / 共 '+res.total_images+' 张':''}） → 已送入视觉分析`;
+  return `• 调用工具 ${name} → 已完成`;
+}
+
+function pruneStaleToolMessages(loopMessages,canonicalName,result){
+  if(canonicalName!=='generate_image'||!result?.ok||!Array.isArray(loopMessages))return;
+  for(let i=0;i<loopMessages.length;i++){
+    const m=loopMessages[i];
+    if(m?.role==='tool'&&typeof m.content==='string'&&m.content.includes('"need_lora_guide":true')){
+      loopMessages[i]={...m,content:JSON.stringify({ok:true,note:'已应用所选 LoRA 说明'})};
+    }
+  }
+}
+
+function compactToolResult(rawName,result,canonicalToolName){
+  if(!result||typeof result!=='object')return result;
+  if(rawName==='render_svg'||rawName==='render_html'){
+    const c={...result};delete c.svg;delete c.html;delete c.markdown;return c;
+  }
+  const canon=canonicalToolName?canonicalToolName(rawName):rawName;
+  if(canon==='generate_image'&&result.ok){
+    return {
+      ok:true,
+      status:'completed',
+      displayed:true,
+      ...(result.path?{path:result.path}:{}),
+      model:result.model,
+      width:result.width,
+      height:result.height,
+      hires:!!result.hires,
+      loras:result.loras,
+      note:'图片已自动展示在当前对话中，直接简短回复用户即可。'
+    };
+  }
+  return result;
+}
+
+module.exports={resolveRoundToolChoice,extractLeakedToolCalls,formatToolTrace,pruneStaleToolMessages,compactToolResult};

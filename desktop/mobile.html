@@ -1,0 +1,23 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>熟练度系统</title><style>body{max-width:800px;margin:auto;padding:16px;background:#18181b;color:#eee;font:16px system-ui}.hdr{display:flex;justify-content:space-between;align-items:center;gap:8px}button,select,textarea{font:inherit;padding:12px;background:#303036;color:inherit;border:1px solid #666;border-radius:10px;max-width:100%}article{white-space:pre-wrap;overflow-wrap:anywhere;background:#29292e;margin:12px 0;padding:16px;line-height:1.6}textarea{box-sizing:border-box;width:100%;min-height:90px}footer{position:sticky;bottom:0;background:#18181b;padding:10px 0}</style><div class="hdr"><h3 id="title">熟练度系统 · 手机聊天</h3><button id="langToggle" type="button">EN</button></div><button id="new">新对话</button><select id="sessions"></select><select id="providers"></select><p id="status"></p><main></main><footer><textarea placeholder="输入消息"></textarea><button id="send">发送</button><button id="stop">停止</button></footer><script>
+const $=s=>document.querySelector(s);
+let lang=localStorage.getItem('proficiency.lang')||(/^en/i.test(navigator.language)?'en':'zh-CN');
+const L=(zh,en)=>lang==='en'?en:zh;
+function applyLang(){
+  document.documentElement.lang=lang;
+  document.title=L('熟练度系统','Proficiency Studio');
+  $('#title').textContent=L('熟练度系统 · 手机聊天','Proficiency Studio · Mobile Chat');
+  $('#langToggle').textContent=lang==='en'?'中文':'EN';
+  $('#new').textContent=L('新对话','New Chat');
+  $('textarea').placeholder=L('输入消息','Type a message');
+  $('#send').textContent=L('发送','Send');
+  $('#stop').textContent=L('停止','Stop');
+}
+applyLang();
+$('#langToggle').onclick=()=>{lang=lang==='en'?'zh-CN':'en';localStorage.setItem('proficiency.lang',lang);applyLang();run(async()=>{const s=await refresh();opts($('#providers'),[['local',L('本地模型','Local Model')],...s.providers.map(p=>[p.id,p.name])]);});};
+let token=sessionStorage.token||prompt(L('请输入电脑上的手机访问口令','Enter the mobile access token shown on your PC'));sessionStorage.token=token||'';let id=null;
+async function api(route,value){const r=await fetch('/api/'+route,{method:value?'POST':'GET',headers:{authorization:'Bearer '+token,'Content-Type':'application/json'},body:value?JSON.stringify(value):undefined});const d=await r.json();if(!r.ok)throw Error(d.error);return d;}
+function opts(el,items){el.replaceChildren(...items.map(([v,t])=>{const o=document.createElement('option');o.value=v;o.textContent=t;return o;}));}
+async function refresh(){const s=await api('state');opts($('#sessions'),s.sessions.map(x=>[x.id,x.title]));if(!id)id=s.sessions[0]?.id;if(id){$('#sessions').value=id;const d=await api('session?id='+encodeURIComponent(id));$('main').replaceChildren(...d.messages.map(m=>{const a=document.createElement('article');a.textContent=(m.role==='user'?L('你：','You: '):L('助手：','Assistant: '))+(m.content||m.reasoning||L('正在生成…','Generating…'));return a;}));$('#send').disabled=s.active.includes(id);$('#status').textContent=s.active.includes(id)?L('正在生成…','Generating…'):'';}return s;}
+async function run(fn){try{await fn();}catch(e){$('#status').textContent=e.message;}}
+$('#new').onclick=()=>run(async()=>{id=(await api('new',{})).id;await refresh();});$('#sessions').onchange=()=>run(async()=>{id=$('#sessions').value;await refresh();const d=await api('session?id='+encodeURIComponent(id));$('#providers').value=d.provider_id||'local';});$('#send').onclick=()=>run(async()=>{const text=$('textarea').value.trim();if(!text)return;if(!id)id=(await api('new',{})).id;await api('send',{id,text,providerId:$('#providers').value});$('textarea').value='';await refresh();});$('#stop').onclick=()=>run(()=>api('stop',{id}));run(async()=>{const s=await refresh();opts($('#providers'),[['local',L('本地模型','Local Model')],...s.providers.map(p=>[p.id,p.name])]);if(id){const d=await api('session?id='+encodeURIComponent(id));$('#providers').value=d.provider_id||'local';}});setInterval(()=>run(refresh),2500);
+</script></html>

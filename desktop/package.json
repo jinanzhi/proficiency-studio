@@ -1,0 +1,70 @@
+{
+  "name": "proficiency-studio",
+  "version": "1.0.0",
+  "description": "熟练度系统 · 独立本地 AI 工作台",
+  "main": "./bootstrap.cjs",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test *.test.cjs",
+    "rebuild": "electron-rebuild -f -w better-sqlite3",
+    "icon": "node build-brand-icon.cjs",
+    "build": "electron-builder",
+    "build:win": "electron-builder --win",
+    "build:mac": "electron-builder --mac"
+  },
+  "dependencies": {
+    "better-sqlite3": "12.11.1",
+    "mammoth": "^1.8.0",
+    "pdf-parse": "^2.4.5",
+    "sharp": "^0.33.5"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^3.7.2",
+    "electron": "41.8.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "local.proficiency.studio",
+    "productName": "熟练度系统",
+    "directories": {
+      "output": "../dist"
+    },
+    "files": [
+      "**/*",
+      "!**/*.test.cjs",
+      "!node_modules/.cache/**",
+      "!**/__pycache__/**"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "**/*.py",
+      "skills/**",
+      "node_modules/sharp/**",
+      "node_modules/@img/**"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "executableName": "熟练度系统",
+      "icon": "proficiency.ico",
+      "signAndEditExecutable": true
+    },
+    "npmRebuild": true,
+    "extraFiles": [
+      {
+        "from": "proficiency.ico",
+        "to": "proficiency.ico"
+      }
+    ],
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "category": "public.app-category.productivity"
+    }
+  }
+}
