@@ -9,7 +9,8 @@ const {WorkspaceStore}=require('./workspace-store.cjs');
 const {estimateText}=require('./context-manager.cjs');
 
 // Real main-process IPC and SQLite, with UI, network and native Electron facilities isolated.
-async function harness(local,{startupError}={}){
+async function harness(local,{startupError,streamSteps}={}){
+  let streamIndex=0;
   const events=[],requests=[],attachmentCalls=[],logs=[],handlers=new Map();let store,window;
   class Database{
     constructor(){this.raw=new DatabaseSync(':memory:');}
@@ -44,7 +45,7 @@ async function harness(local,{startupError}={}){
     if(url.endsWith('/tokenize'))return Response.json({tokens:Array(estimateText(body.content)).fill(1)});
     if(url.endsWith('/apply-template'))return Response.json({prompt:body.messages.map(m=>m.role+': '+m.content).join('\n')});
     if(!body.stream)return Response.json({choices:[{message:{content:JSON.stringify({summary:'新增分段记忆',state:{'当前目标':['完成架构升级'],'关键文件与标识':['CACHE_KEY']}})}}]});
-    return new Response('data: '+JSON.stringify({choices:[{delta:{content:'回复正文'}}]})+'\n\ndata: [DONE]\n\n');
+    return new Response('data: '+JSON.stringify({choices:[{delta:streamSteps?.[streamIndex++]||{content:'回复正文'}}]})+'\n\ndata: [DONE]\n\n');
   };
   const module={exports:{}};
   const context=vm.createContext({process,AbortController,AbortSignal,Buffer,fetch:fetchImpl,console:{info:(...args)=>logs.push(args)},setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){}});
@@ -126,3 +127,17 @@ test('普通聊天因本地模型启动失败时不生成任务记录',async()=>
     assert.equal((await h.call('session.get',h.id)).task,null);
   }finally{h.store.close();}
 });
+
+ test('guide-only explanation is complete and visible tool preamble survives the next round',async()=>{
+ const h=await harness(false,{streamSteps:[{content:'我先查阅说明。',tool_calls:[{index:0,id:'guide_one',type:'function',function:{name:'get_tool_guide',arguments:JSON.stringify({topic:'sd_paint'})}}]},{content:'说明包含基模、总则与 LoRA 清单。'}]});
+ try{
+ await h.send('只查阅 sd_paint，告诉我说明内容，不要生图');
+ assert.equal(h.requests.filter(r=>r.body.stream).length,2);
+ const session=await h.call('session.get',h.id);
+ assert.match(session.messages.at(-1).content,/我先查阅说明/);
+ assert.match(session.messages.at(-1).content,/说明包含基模/);
+ assert.ok(!h.events.some(e=>e.type==='tool-status'&&/查阅指南完成，正在继续执行/.test(e.label||'')));
+ const deltas=h.events.filter(e=>e.type==='delta'&&e.content?.includes('说明包含基模'));
+ assert.ok(deltas.length>0);assert.ok(deltas.every(e=>e.content.includes('我先查阅说明')));
+ }finally{h.store.close();}
+ });

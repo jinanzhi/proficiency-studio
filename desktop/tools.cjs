@@ -1,3 +1,4 @@
+const {requiredGuides}=require('./lib/tool-workflow.cjs');
 const {pythonCandidates,pythonModuleDir}=require('./python-runtime.cjs');
 const fs=require('node:fs');
 const path=require('node:path');
@@ -130,7 +131,7 @@ const TOOL_ALIASES={
   update_multistep_todo:'update_task_plan'
 };
 function canonicalToolName(name){return TOOL_ALIASES[name]||name;}
-const readTools=new Set(['read_file','show_file','search_files','manage_files','run_shell','run_readonly_powershell','web_search','fetch_webpage','search_kb','search_knowledge_base','list_attachments','search_attachment','read_attachment_chunks','inspect_attachment_image','browser_control','desktop_gui']);
+const readTools=new Set(['get_tool_guide','read_file','show_file','search_files','manage_files','run_shell','run_readonly_powershell','web_search','fetch_webpage','search_kb','search_knowledge_base','list_attachments','search_attachment','read_attachment_chunks','inspect_attachment_image','browser_control','desktop_gui']);
 function toolAllowed(builtinTools,name){
   return builtinTools?.mode!=='readonly'||readTools.has(name)||readTools.has(canonicalToolName(name));
 }
@@ -144,7 +145,7 @@ function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
   const hasPlugins=Array.isArray(plugins)&&plugins.some(p=>p&&p.enabled!==false);
   if(hasImg){
     const multiSd=!root||listSdModels(root).length>=2;
-    defs.push({type:'function',function:{name:'sd_paint_png',description:'仅在用户明确要求画图/生图/配图时调用，用本地 Stable Diffusion 画静态 PNG 位图并自动展示（基模、LoRA 与高级参数查 get_tool_guide）。',parameters:{type:'object',properties:{prompt:{type:'string'},negative_prompt:{type:'string'},width:{type:'integer'},height:{type:'integer'},...(multiSd?{model:{type:'string'}}:{}),upscale:{type:'boolean',description:'1.5x 高清重绘精修'},source_latest:{type:'boolean',description:'精修本会话上一张成图；省略原参数可自动继承'},source_attachment:{type:'string'},strength:{type:'number'},loras:{type:'array',items:{type:'object',properties:{name:{type:'string'},weight:{type:'number'}},required:['name']}}}}}});
+    defs.push({type:'function',function:{name:'sd_paint_png',description:'仅在用户明确要求画图/生图/配图时调用，用本地 Stable Diffusion 画静态 PNG 位图并自动展示（首次生图前先读取 get_tool_guide(topic="sd_paint")，按返回说明选择基模与 LoRA）。',parameters:{type:'object',properties:{prompt:{type:'string'},negative_prompt:{type:'string'},width:{type:'integer'},height:{type:'integer'},...(multiSd?{model:{type:'string'}}:{}),upscale:{type:'boolean',description:'1.5x 高清重绘精修'},source_latest:{type:'boolean',description:'精修本会话上一张成图；省略原参数可自动继承'},source_attachment:{type:'string'},strength:{type:'number'},loras:{type:'array',items:{type:'object',properties:{name:{type:'string'},weight:{type:'number'}},required:['name']}}}}}});
   }
   if(isToolEnabled(builtinTools,'web_search')){
     defs.push({type:'function',function:{name:'web_search',description:'联网搜索（支持 queries 并发），自动精排提取前几条核心正文；如需更多或完整正文再调 fetch_webpage。',parameters:{type:'object',properties:{query:{type:'string'},queries:{type:'array',items:{type:'string'}},count:{type:'integer'}}}}});
@@ -152,7 +153,7 @@ function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
   }
   const caps=hasPy?detectCreativeCapabilities(root):{godot:false,blender:false,forma:false,design:false};
   if(hasPy){
-    defs.push({type:'function',function:{name:'run_python',description:'运行 Python 3 脚本与内置套件（可用套件与用法查 get_tool_guide）；多文件工程用 edit_file 分模块落盘，产物存当前目录自动展示。',parameters:{type:'object',properties:{code:{type:'string'},workdir:{type:'string'}},required:['code']}}});
+    defs.push({type:'function',function:{name:'run_python',description:'运行 Python 3 脚本与内置套件（使用套件前先读取对应 get_tool_guide；只能按返回的真实接口写代码，不猜函数名）；多文件工程用 edit_file 分模块落盘，产物存当前目录自动展示。',parameters:{type:'object',properties:{code:{type:'string'},workdir:{type:'string'}},required:['code']}}});
   }
   if(isToolEnabled(builtinTools,'attachment_reader')){
     defs.push({type:'function',function:{name:'list_attachments',description:'列出当前会话附件目录与分段。',parameters:{type:'object',properties:{}}}});
@@ -178,10 +179,10 @@ function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
     defs.push({type:'function',function:{name:'search_knowledge_base',description:'检索本地知识库文档。',parameters:{type:'object',properties:{query:{type:'string'},queries:{type:'array',items:{type:'string'}},top_k:{type:'integer'}}}}});
   }
   const hasSvg=isToolEnabled(builtinTools,'render_svg');
-  if(hasImg||hasPy||hasAgent||hasPlugins){
-    const topics=[...(hasImg?['sd_paint']:[]),...(hasPy?['office','chart','audio',...(caps.design?['design']:[]),...(caps.blender?['blender']:[]),...(caps.forma?['cad_3d']:[]),...(caps.godot?['godot']:[])]:[]),...(hasSvg?['web_animation']:[]),...(hasAgent?['local_skills']:[]),...(hasPlugins?['plugins']:[])];
+  if(hasImg||hasPy||hasAgent||hasPlugins||isToolEnabled(builtinTools,'desktop_automation')){
+    const topics=[...(isToolEnabled(builtinTools,'desktop_automation')?['browser',...(process.platform==='win32'?['desktop']:[])]:[]),...(hasImg?['sd_paint']:[]),...(hasPy?['office','chart','audio','svg_rig',...(caps.design?['design']:[]),...(caps.blender?['blender']:[]),...(caps.forma?['cad_3d']:[]),...(caps.godot?['godot']:[])]:[]),...(hasSvg?['web_animation']:[]),...(hasAgent?['local_skills']:[]),...(hasPlugins?['plugins']:[])];
     const hintParts=[...(hasImg?['sd_paint']:[]),...(hasPy?['office','chart','audio',...(caps.design?['design[D2·Typst·矢量化]']:[]),...(caps.blender?['blender[写实3D·角色/材质/动画]']:[]),...(caps.forma?['cad_3d[参数化硬表面3D·机械/道具/stl/glb]']:[]),...(caps.godot?['godot[原生2D/3D游戏]']:[])]:[]),...(hasSvg?['web_animation[网页与多文件前端]']:[])];
-    defs.push({type:'function',function:{name:'get_tool_guide',description:`按需查阅速查卡（${hintParts.join(' / ')}）或本地技能与插件。`,parameters:{type:'object',properties:{topic:{type:'string',enum:[...new Set(topics)]},skill:{type:'string'},skills:{type:'array',items:{type:'string'}},query:{type:'string'}},required:['topic']}}});
+    defs.push({type:'function',function:{name:'get_tool_guide',description:`使用套件前必读：先调用本工具取得真实接口，再执行；已读且仍在上下文中可复用。主题（${hintParts.join(' / ')}）或本地技能与插件。`,parameters:{type:'object',properties:{topic:{type:'string',enum:[...new Set(topics)]},skill:{type:'string'},skills:{type:'array',items:{type:'string'}},query:{type:'string'}},required:['topic']}}});
   }
   return defs.filter(d=>toolAllowed(builtinTools,d.function.name));
 }
@@ -192,11 +193,11 @@ function searchTools(query,{builtinTools,plugins,root}={}){
   for(const item of (Array.isArray(plugins)?plugins:[])){
     if(!item||item.enabled===false)continue;
     const hay=`${item.name||''} ${item.type||''} ${item.target||''} ${item.note||''}`.toLowerCase();
-    if(!q||hay.includes(q))matches.push({kind:'plugin',name:item.name,type:item.type,target:item.target,note:item.note||''});
+    if(!q||hay.includes(q))matches.push({kind:'plugin',name:item.name,type:item.type,target:item.target,note:item.note||'',executable:false,limitation:'仅配置发现，未接入插件/MCP执行通道；不能声称已调用'});
   }
   for(const sk of listCustomSkills(root)){
     const hay=`${sk.name} ${sk.summary}`.toLowerCase();
-    if(!q||hay.includes(q))matches.push({kind:'skill',name:sk.name,summary:sk.summary,hint:'调用 get_tool_guide(topic="local_agent", skill="'+sk.name+'") 读取完整内容'});
+    if(!q||hay.includes(q))matches.push({kind:'skill',name:sk.name,summary:sk.summary,hint:'调用 get_tool_guide(topic="local_skills", skill="'+sk.name+'") 读取完整内容'});
   }
   if(!matches.length)return {ok:true,matches:[],note:'未找到匹配项。'};
   return {ok:true,matches};
@@ -204,12 +205,17 @@ function searchTools(query,{builtinTools,plugins,root}={}){
 
 function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={}){
   const t=String(topic||'').trim().toLowerCase();
+  if(t==='browser')return {ok:true,content:'先 status 检查浏览器与依赖，再 launch/open；snapshot 获取当前页面 ref 后再 click/fill，导航后重新 snapshot。优先用 file_path 输入长文。点击成功不等于提交成功：操作后 snapshot 查证。发布、付款、删除须审批；失败或拒绝不得声称完成。'};
+  if(t==='desktop')return {ok:true,content:'仅 Windows。先 status/list_windows，再 inspect_window 获取真实标题与控件，随后操作；坐标操作前截图核对。操作后再次 inspect_window/screenshot 验证。依赖缺失应报告；失败或拒绝不得声称完成。'};
   const reqNames=[];
   if(Array.isArray(skillsList)){for(const s of skillsList){const v=String(s||'').trim();if(v)reqNames.push(v);}}
   if(skillName){for(const v of String(skillName).split(/[,，\n]+/).map(x=>x.trim()).filter(Boolean))if(!reqNames.includes(v))reqNames.push(v);}
   if(reqNames.length&&!['generate_image','sd_paint','sd_paint_png','sd','lora'].includes(t)){
-    const content=readCustomSkill(root,reqNames[0]);
-    if(content)return {ok:true,skill:reqNames[0],content};
+    const guides=reqNames.map(skill=>({skill,content:readCustomSkill(root,skill)}));
+    const missing=guides.filter(g=>!g.content).map(g=>g.skill);
+    if(missing.length)return {ok:false,error:'未找到技能说明：'+missing.join('、')};
+    if(guides.length===1)return {ok:true,...guides[0]};
+    return {ok:true,guides};
   }
   if(t==='plugins'||t==='mcp'||t==='plugin'){
     return searchTools(query||skillName||'',{plugins,root});
@@ -221,7 +227,7 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
   if(t==='generate_image'||t==='sd_paint'||t==='sd_paint_png'||t==='sd'||t==='lora'){
     const allLoras=root?listSdLoras(root).filter(l=>!isSpeedLora(l.name)):[];
     const noteText='提取英文触发词写入 prompt。';
-    if(reqNames.length&&allLoras.length){
+    if(reqNames.length){
       if(reqNames.length===1){
         const r=resolveSdLoraDetailed(allLoras,reqNames[0]);
         if(r.hit)return {ok:true,lora:r.hit.name,guide_text:r.hit.trigger||'（该 LoRA 无附加 .txt 说明，无需特定触发词）',note:noteText};
@@ -242,7 +248,7 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
       if(fs.existsSync(gf)){try{userRule=fs.readFileSync(gf,'utf8').trim();}catch{}}
     }
     const baseModels=root?listSdModels(root).map((m,i)=>i===0?`${m.name} [默认]${m.note?' ('+m.note.replace(/\r?\n+/g,' ')+')':''}`:`${m.name}${m.note?' ('+m.note.replace(/\r?\n+/g,' ')+')':''}`):[];
-    return {ok:true,base_models:baseModels,loras,user_rule:userRule,params:'可选参数：width/height、steps、cfg_scale、sampler、seed、model、upscale（1.5x 高清重绘）、source_latest（精修本会话上一张成图，原参数可省略）、source_attachment、strength、loras([{"name":"...","weight":0.8}])',note:'按 user_rule 选基模与 LoRA；标有 [有说明.txt] 者可再查具体触发词。'};
+    return {ok:true,guide_kind:'catalog',guide_source:'models/sd_loras/_guide.txt',workflow:['先读取 user_rule（即 _guide.txt 总则）','按总则选择具体 LoRA','调用 get_tool_guide(topic=sd_paint, skills=[精确名称]) 读取明细','按明细重写提示词并调用 sd_paint_png，成功返回图片才算完成'],base_models:baseModels,loras,user_rule:userRule,params:'可选参数：width/height、steps、cfg_scale、sampler、seed、model、upscale（1.5x 高清重绘）、source_latest（精修本会话上一张成图，原参数可省略）、source_attachment、strength、loras([{"name":"...","weight":0.8}])',next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint',skills:['清单中的相关 LoRA 精确名称']}},note:'这是目录，不是 LoRA 明细。先按角色/画风/用途核对清单，对相关候选用 skills 读取说明后再选用；标有说明的所选 LoRA 必须读取触发词和限制。没有匹配项可不使用，不要为凑 LoRA 乱选。DMD2 等加速 LoRA 自动添加，不代表已使用角色/风格 LoRA。'};
   }
   if(['chart','plot','figure','academic','heatmap','visualization','chart_design'].includes(t)){
     const chartSkill=readCustomSkill(root,'chart_design')||'';
@@ -314,7 +320,7 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
   // Direct skill name fallback
   const direct=readCustomSkill(root,t);
   if(direct)return {ok:true,skill:t,content:direct};
-  return {error:`未知说明书主题：${topic}（可用：office / chart / audio / design / blender / cad_3d / godot / web_animation / sd_paint / svg_rig / local_skills）`};
+  return {ok:false,error:`未知说明书主题：${topic}（可用：office / chart / audio / design / blender / cad_3d / godot / web_animation / sd_paint / svg_rig / local_skills）`};
 }
 
 function buildImageGuideSnippet(root){
@@ -352,11 +358,12 @@ function toolSystemPrompt(builtinTools,root='',workRoot='',opts={}){
   const hasPy=isToolEnabled(builtinTools,'run_python');
   const caps=hasPy?detectCreativeCapabilities(root):{godot:false,blender:false,forma:false,design:false};
   const lines=[];
+  lines.push('请求边界：用户仅要求查阅、解释或比较工具说明时，读取后直接回答说明内容，不执行创作/操作，不要求用户再提供创作指令。只有明确执行请求或工具返回未执行的前置要求时才继续操作。');
   if(opts?.webSearchForced&&isToolEnabled(builtinTools,'web_search')){
     lines.push('联网状态：已开启联网搜索，需核查事实或时效信息优先调 `web_search`。');
   }
   if(hasTools){
-    lines.push('套件规范：使用内置套件（生图、文档、图表、音频、3D、设计等）前先查 `get_tool_guide`。');
+    lines.push('套件规范：首次使用内置套件前必须先查 `get_tool_guide(topic=对应主题)`，收到说明后再调用；已有说明仍在上下文可复用，禁止猜函数名。路由：文档→office，图表→chart，音频→audio，SVG骨骼动画→svg_rig，生图→sd_paint；3D/设计按可用主题 blender/cad_3d/godot/design 选择；网页工程→web_animation，本地技能→local_skills（再传 skill 读全文）。仅使用已声明主题；普通文件/Shell查询无需查指南。');
   }
   if(hasPreview){
     if(hasPy){
@@ -1310,20 +1317,20 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
       resolvedItems.push({hit:r.hit,weight:Number.isFinite(weight)?(inherited?weight:Math.max(-1.5,Math.min(1.5,weight))):0.8});
     }
     if(bad.length)throw Error(`LoRA 名称校验失败，已中止生图：${bad.join('；')}。请使用清单中的精确文件名重新调用 sd_paint_png。`);
-    if(readLoraGuides&&!inherited){
-      const unread=resolvedItems.filter(({hit})=>hit.trigger&&!readLoraGuides.has(hit.name.toLowerCase()));
-      if(unread.length){
-        for(const {hit} of unread)readLoraGuides.add(hit.name.toLowerCase());
-        const guidesTxt=unread.map(({hit})=>`【${hit.name}.txt】\n${hit.trigger}`).join('\n\n');
-        return {ok:false,need_lora_guide:true,error:`已为你注入所选 LoRA 的 .txt 说明（未卸载模型），请保留所需触发词、删掉无关范例词后重新调用 sd_paint_png：\n\n${guidesTxt}`};
-      }
-    }
   }
   const defaultStyle=availableLoras.find(l=>l.name===builtinTools?.sd_style_lora&&!isSpeedLora(l.name));
   if(defaultStyle&&!refineSource&&!resolvedItems.some(({hit})=>!isSpeedLora(hit.name))&&!/<lora:[^:>]+:/i.test(prompt)){
     const configured=Number(builtinTools.sd_style_weight??0.8);
     if(Number.isFinite(configured)&&configured>0)resolvedItems.push({hit:defaultStyle,weight:Math.min(1.5,configured)});
   }
+    if(readLoraGuides){
+      const unread=resolvedItems.filter(({hit})=>hit.trigger&&!readLoraGuides.has('detail:'+hit.name.toLowerCase()));
+      if(unread.length){
+        for(const {hit} of unread)readLoraGuides.add(hit.name.toLowerCase());
+        const guidesTxt=unread.map(({hit})=>`【${hit.name}.txt】\n${hit.trigger}`).join('\n\n');
+        return {ok:false,need_lora_guide:true,next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint',skills:unread.map(x=>x.hit.name)}},error:`尚未生图、未卸载模型。请先调用 next_call 读取所选 LoRA 明细，按说明整理触发词后重新调用 sd_paint_png；不能回复已画好：\n\n${guidesTxt}`};
+      }
+    }
   if(speedHit)resolvedItems.push({hit:speedHit,weight:speedPreset.weight});
   const rtStatus=runtime?await runtime.status():null;
   const wasRunning=shouldUnloadLlmForImage(rtStatus);
@@ -1860,11 +1867,16 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
   if(name==='get_tool_guide'){
     const gRes=getToolGuide(args.topic,root,args.skill||'',args.skills||[],{plugins,query:args.query||''});
     if(readLoraGuides&&gRes?.ok){
-      if(gRes.lora)readLoraGuides.add(String(gRes.lora).toLowerCase());
-      if(Array.isArray(gRes.guides))for(const g of gRes.guides)if(g?.lora)readLoraGuides.add(String(g.lora).toLowerCase());
+      if(gRes.guide_kind==='catalog')readLoraGuides.add('sd_paint:overview');
+      if(gRes.lora){readLoraGuides.add(String(gRes.lora).toLowerCase());readLoraGuides.add('detail:'+String(gRes.lora).toLowerCase());}
+      if(Array.isArray(gRes.guides))for(const g of gRes.guides)if(g?.lora){readLoraGuides.add(String(g.lora).toLowerCase());readLoraGuides.add('detail:'+String(g.lora).toLowerCase());}
     }
+    if(readLoraGuides&&gRes?.ok&&!args.skill&&!args.skills?.length)readLoraGuides.add('topic:'+String(args.topic).toLowerCase());
     return gRes;
   }
+  const missingGuides=readLoraGuides?requiredGuides(name,args).filter(topic=>!readLoraGuides.has('topic:'+topic)):[];
+  if(missingGuides.length&&!getToolDefinitions(builtinTools,{plugins,kbDirs,root}).find(d=>d.function.name==='get_tool_guide')?.function.parameters.properties.topic.enum.includes(missingGuides[0]))return {ok:false,error:'所需工具能力未启用或依赖未安装：'+missingGuides[0]};
+  if(missingGuides.length)return {ok:false,need_tool_guide:true,required_topics:missingGuides,next_call:{name:'get_tool_guide',arguments:{topic:missingGuides[0]}},error:'尚未执行。先读取对应说明，然后重新调用原工具；读取说明不代表任务完成。'};
   if(name==='tool_search'){return searchTools(args.query,{builtinTools,plugins,root});}
   if(name==='run_shell'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execRunShell(root,args,{workRoot,requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
   if(name==='read_file'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execReadFile(root,args,{workRoot});}
@@ -1883,6 +1895,7 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
   if(name==='manage_files'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execManageFiles(root,args,{workRoot,requestApproval,onStatus,readonly:builtinTools?.mode==='readonly'});}
   if(name==='browser_control'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execBrowserControl(root,args,{requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
   if(name==='desktop_gui'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execDesktopGui(root,args,{requestApproval,onStatus,signal,sessionId,visionActive,readonly:builtinTools?.mode==='readonly'});}
+  if(name==='generate_image'&&readLoraGuides&&!readLoraGuides.has('sd_paint:overview'))return {ok:false,need_tool_guide:true,next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint'}},error:'尚未生图。先读取 sd_paint 中 models/sd_loras/_guide.txt 总则，再选择 LoRA 并读取明细。'};
   if(name==='generate_image'){if(!isToolEnabled(builtinTools,'generate_image'))throw Error('本地生图工具未启用');return generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,sdCfgScale,attachments,sessionAttachmentIds,sessionId,userText,readLoraGuides,onStatus,onImageReady,signal,latestImage});}
   if(name==='web_search'){if(!isToolEnabled(builtinTools,'web_search'))throw Error('联网搜索未启用');return webSearch(args,signal,onStatus,{searchProvider,searchApiKey,root,userText,ragEnabled:isToolEnabled(builtinTools,'local_kb')});}
   if(name==='fetch_webpage'){if(!isToolEnabled(builtinTools,'web_search'))throw Error('联网搜索未启用');return fetchWebpage(args,signal,onStatus,{root,userText,ragEnabled:isToolEnabled(builtinTools,'local_kb')});}

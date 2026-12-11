@@ -45,6 +45,9 @@ function formatToolTrace(rawName,rawArgs,res,canonicalToolName){
   const name=canonicalToolName?canonicalToolName(rawName):rawName;
   let a={};try{a=typeof rawArgs==='string'?JSON.parse(rawArgs||'{}'):(rawArgs||{});}catch{}
   if(res?.need_lora_guide)return `• 补充 LoRA 触发词说明 → 准备重新生图`;
+  if(res?.need_tool_guide)return '• 工具尚未执行 → 请读取说明后重试';
+  if(res?.exitCode!==undefined&&res.exitCode!==0)return `• 调用 ${name} → 失败（退出码 ${res.exitCode}）`;
+  if(res?.ok===false&&!res?.error&&!res?.denied)return `• 调用 ${name} → 未成功`;
   const err=res?.error?`失败（${String(res.error).slice(0,80)}）`:(res?.denied?'用户已拒绝':'');
   if(err)return `• 调用 ${name} → ${err}`;
   if(name==='web_search'){
@@ -83,7 +86,7 @@ function formatToolTrace(rawName,rawArgs,res,canonicalToolName){
     const target=a.path||a.file_id||a.query||a.command||'';
     return `• 本地操作 ${name}${target?'（'+String(target).slice(0,40)+'）':''} → ${res?.ok===false?'失败':'完成'}`;
   }
-  if(name==='get_tool_guide')return `• 查阅工具速查（${a.topic||''}${a.skill?' / '+a.skill:''}） → ${res?.ok===false?'未找到':'已加载'}`;
+  if(name==='get_tool_guide')return `• 查阅工具速查（${a.topic||''}${a.skill?' / '+a.skill:''}） → ${res?.ok===false||res?.error?'未找到':res?.guide_kind==='catalog'?'目录已加载（非 LoRA 明细）':'已加载'}`;
   if(name==='tool_search')return `• 检索扩展工具/技能（${String(a.query||'').slice(0,30)}） → 命中 ${Array.isArray(res?.matches)?res.matches.length:0} 项`;
   if(name==='inspect_attachment_image')return `• 查看文档内嵌插图（#${a.image_index||1}${res?.total_images?' / 共 '+res.total_images+' 张':''}） → 已送入视觉分析`;
   return `• 调用工具 ${name} → 已完成`;

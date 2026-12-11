@@ -1,3 +1,4 @@
+const {toolOutcome,retainVisibleReply}=require('./lib/tool-workflow.cjs');
 const {BrowserWindow,ipcMain,dialog,safeStorage,shell,app,screen,net}=require('electron');
 function isLoopbackUrl(url){try{const h=new URL(url).hostname.toLowerCase();return h==='127.0.0.1'||h==='localhost'||h==='::1'||h==='[::1]';}catch{return false;}}
 function apiFetch(url,options){if(!isLoopbackUrl(url)&&net&&typeof net.fetch==='function')return net.fetch(url,options);return fetch(url,options);}
@@ -147,7 +148,8 @@ function setupWorkspace(root,runtime){
         emit({sessionId:id,type:'context',tokens:context.tokens,limit:context.limit,compressed:context.compressed,debug:context.debug});
         let loopMessages=context.messages.map(m=>({...m})),finalContent="",finalReasoning="";
         const producedFiles=[],producedImages=[],producedSvgs=[],producedHtmls=[],calledTools=new Set(),readLoraGuides=new Set(),guideCallIds=new Set(),roundContents=[];
-        let lastErrorSig='',sameErrorCount=0;
+        let lastErrorSig='',sameErrorCount=0,pendingImageGuide=false,imageGuideRetries=0;
+        const pendingToolGuides=new Set(),failedTools=new Map();let guideRetries=0;
         const requestApproval=async({tool,title,risk,detail})=>{
           const allowedSet=sessionAutoApprove.get(id);
           const sessionAllowed=['run_python','edit_file','run_shell','manage_files','browser_control','desktop_gui'].includes(tool)&&risk!=='high';
@@ -180,19 +182,24 @@ function setupWorkspace(root,runtime){
         for(let round=0;round<MAX_AGENT_ROUNDS;round++){
           controller.signal.throwIfAborted();
           let step;
-          const prefixContent=roundContents.join("\n\n");
+          let prefixContent=roundContents.join("\n\n");
           const isFinalRound=(round===MAX_AGENT_ROUNDS-1)&&calledTools.size>0;
           const roundOptions=isFinalRound?(()=>{const o={...baseOptions};delete o.tools;delete o.tool_choice;return o;})():baseOptions;
           const roundMsgs=isFinalRound?[...loopMessages,{role:"user",content:"请基于已有工具结果直接给出完整回答。"}]:loopMessages;
           try{
             step=await streamAnswer({post,messages:roundMsgs,options:roundOptions,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
           }catch(stepErr){
+            if(!controller.signal.aborted&&content&&content!==prefixContent){
+              const partial=prefixContent&&content.startsWith(prefixContent)?content.slice(prefixContent.length).trim():content;
+              if(partial)roundContents.push(retainVisibleReply(partial,'本次输出中断，继续整理结果',true));
+              prefixContent=roundContents.join('\n\n');
+            }
             if((producedImages.length||producedFiles.length)&&!controller.signal.aborted){
               finalContent=prefixContent||"已完成生成：";
               break;
             }
             if(calledTools.size>0&&!controller.signal.aborted){
-              emit({sessionId:id,type:"tool-status",label:"工具已完成，正在切换纯文本模式整理回答…"});
+              emit({sessionId:id,type:"tool-status",label:"输出中断，正在依据工具结果整理回答…"});
               const toolDigest=loopMessages.filter(m=>m.role==="tool").map((m,i)=>`[工具结果${i+1}] ${String(m.content||"").slice(0,2200)}`).join("\n\n");
               const fallbackMsgs=[
                 ...loopMessages.filter(m=>m.role==="system"||m.role==="user"),
@@ -227,7 +234,6 @@ function setupWorkspace(root,runtime){
               const fakedImg=/!\[[^\]]*\]\(local-file:\/\//i.test(proseOnly)&&!calledTools.has('generate_image')&&!calledTools.has('sd_paint_png')&&!calledTools.has('show_file')&&!calledTools.has('edit_file');
               const fakedFile=/\[tool-file:[^\]]+\]/i.test(proseOnly)&&!calledTools.has('run_python')&&!calledTools.has('edit_file')&&!calledTools.has('show_file');
               const hasArtifactOut=producedImages.length||producedFiles.length||producedSvgs.length||producedHtmls.length||/```(?:html|svg|mermaid)\b|<svg[\s>]/i.test(rawOut);
-              const onlyGuideNoAction=calledTools.has('get_tool_guide')&&![...calledTools].some(t=>!['get_tool_guide','update_task_plan','update_multistep_todo'].includes(t))&&!hasArtifactOut;
               let htmlJsErr='';
               if(isToolEnabled(effectiveTools,'render_svg')&&/```html\s*\n[\s\S]*?```/i.test(rawOut)){
                 for(const hm of rawOut.matchAll(/```html\s*\n([\s\S]*?)```/gi)){
@@ -241,22 +247,38 @@ function setupWorkspace(root,runtime){
               }else if(htmlJsErr){
                 nudge=`HTML 内联脚本存在语法错误（${htmlJsErr}），请修复后重新输出完整 HTML。`;
                 nudgeLabel='检测到 HTML 内联脚本语法错误，正在让模型自动修复…';
-              }else if(onlyGuideNoAction){
-                nudge='请继续执行对应工具或直接输出最终结果。';
-                nudgeLabel='查阅指南完成，正在继续执行…';
               }
             }
+            if(pendingImageGuide){
+              nudge=imageGuideRetries<2&&!isFinalRound?'尚未生成图片。上一条生图返回需要读指南，请执行其 next_call；先读总则、所选 LoRA 明细，再调用 sd_paint_png。没有成功图片不能声称已画好。':'';
+              nudgeLabel='生图尚未执行，继续读取说明并重试…';
+              if(nudge)imageGuideRetries++;
+              else step.content='尚未生成图片：模型未完成读取生图说明后的重试，请重试本条消息。';
+            }
+            if(!pendingImageGuide&&pendingToolGuides.size){
+              nudge=guideRetries<3&&!isFinalRound?'工具尚未执行：'+[...pendingToolGuides].join('、')+'。按工具结果的 next_call 读指南，再重新调用原工具；不要直接声称完成。':'';
+              if(nudge)guideRetries++;else step.content='任务未完成：以下工具仍在等待读取说明后执行：'+[...pendingToolGuides].join('、');
+            }
+            if(!nudge&&failedTools.size)step.content='以下操作未完成，不能视为成功：\n'+[...failedTools].map(([name,error])=>name+'：'+error).join('\n');
             if(nudge){
               retriedLazy=true;
               emit({sessionId:id,type:"tool-status",label:nudgeLabel||'正在让模型自动修正…'});
               loopMessages=[...loopMessages,{role:"assistant",content:step.content||""},{role:"user",content:nudge}];
-              content=prefixContent;
+              const retained=retainVisibleReply(step.content,nudgeLabel||'继续处理',true);
+              if(retained)roundContents.push(retained);
+              content=roundContents.join("\n\n");
+              emit({sessionId:id,type:"delta",answerId,content,reasoning});
               continue;
             }
             if(isFinalRound&&task.pending?.length)paused=true;
+            if(step.content!==rawOut&&rawOut.trim()){
+              roundContents.push(retainVisibleReply(rawOut,'执行结果更正',true));
+              prefixContent=roundContents.join('\n\n');
+            }
             finalContent=prefixContent+(prefixContent&&(step.content||"").trim()?"\n\n":"")+(step.content||"");break;
           }
-          loopMessages=[...loopMessages,{role:"assistant",content:null,tool_calls:step.toolCalls}];
+          if(step.content?.trim())roundContents.push(retainVisibleReply(step.content,'正在执行工具，以下以实际结果为准'));
+          loopMessages=[...loopMessages,{role:"assistant",content:step.content||null,tool_calls:step.toolCalls}];
           task.rounds=(task.rounds||0)+1;
           for(const tc of step.toolCalls){
             controller.signal.throwIfAborted();
@@ -357,11 +379,22 @@ function setupWorkspace(root,runtime){
               pendingVisionKind=result._visionKind||'svg_critique';
               const cleanRes={...result};delete cleanRes._visionPreviewDataUrl;delete cleanRes._visionKind;result=cleanRes;
             }
+            if(canonicalToolName(tc.function.name)==='generate_image'){
+              if(result?.need_lora_guide||result?.need_tool_guide)pendingImageGuide=true;
+              else if(result?.ok!==false&&!result?.error)pendingImageGuide=false;
+            }
+            const outcome=toolOutcome(result),canonicalName=canonicalToolName(tc.function.name);
+            if(outcome==='guide')pendingToolGuides.add(canonicalName);
+            else if(canonicalName!=='get_tool_guide')pendingToolGuides.delete(canonicalName);
+            if(outcome==='failed'||outcome==='denied')failedTools.set(canonicalName,String(result?.error||result?.stderr||(outcome==='denied'?'用户已拒绝':'退出码 '+result?.exitCode)).slice(0,300));
+            else failedTools.delete(canonicalName);
             pruneStaleToolMessages(loopMessages,canonicalToolName(tc.function.name),result);
             const compactResult=compactToolResult(tc.function.name,result,canonicalToolName);
             const toolStr=JSON.stringify(compactResult);
             const _maxToolChars=limit>=32768?16000:10000;if(canonicalToolName(tc.function.name)==='get_tool_guide'&&tc.id)guideCallIds.add(tc.id);
-            loopMessages.push({role:"tool",tool_call_id:tc.id,content:toolStr.length>_maxToolChars?toolStr.slice(0,_maxToolChars-200)+"...[已截断]":toolStr});
+            const guideOverflow=toolStr.length>_maxToolChars&&(canonicalToolName(tc.function.name)==='get_tool_guide'||result?.need_lora_guide);
+            if(guideOverflow)readLoraGuides.clear();
+            loopMessages.push({role:"tool",tool_call_id:tc.id,content:guideOverflow?JSON.stringify({ok:false,truncated:true,need_tool_guide:true,error:'说明超出本轮长度上限，未登记为已读。请一次只读取一个相关技能或 LoRA；仍过长时用 read_file 分页读取对应说明。',preview:toolStr.slice(0,Math.floor(_maxToolChars/2))}):toolStr.length>_maxToolChars?toolStr.slice(0,_maxToolChars-200)+"...[已截断]":toolStr});
             if(pendingVisionUrl&&pendingVisionKind==='attachment_image'&&round<MAX_AGENT_ROUNDS-1){
               emit({sessionId:id,type:"tool-status",label:`正在用视觉模型查看文档插图 #${result?.image_index||1}…`});
               loopMessages.push({role:"user",content:[{type:"text",text:`这是你刚调取的文档《${result?.name||'附件'}》内嵌插图 #${result?.image_index||1}（共 ${result?.total_images||'?'} 张）。请仔细观察图中的坐标轴、曲线走势、数值与图例，并结合正文继续完成分析。`},{type:"image_url",image_url:{url:pendingVisionUrl}}]});
@@ -385,14 +418,14 @@ function setupWorkspace(root,runtime){
               }
             }
           }
-          emit({sessionId:id,type:"tool-status",label:"工具执行完成，正在整理回答…"});
+          emit({sessionId:id,type:"tool-status",label:"本轮工具已返回，正在检查结果…"});
         }
         if(!finalContent.trim()){
           paused=calledTools.size>0;
           if(roundContents.length){
             finalContent=roundContents.join("\n\n")+"\n\n> ⚠️ 已达到单次工具调用轮次上限（16 轮），已自动暂停执行。如需继续请直接回复。";
           }else if(calledTools.size>0){
-            finalContent="> ⚠️ 工具已执行完成，但模型未返回正文内容。请重新发送或切换模型重试。";
+            finalContent="> ⚠️ 工具已有返回，但模型未返回正文；操作是否成功请查看工具结果。请重新发送或切换模型重试。";
           }
         }
         finalContent=finalContent.replace(/\[tool-file:([^|\]]+)\|([^\]]+)\]/g,(m,enc)=>{
