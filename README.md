@@ -1,167 +1,180 @@
-[English](README.md) | [简体中文](README.zh-CN.md)
+<div align="center">
+
+**English** | [简体中文](./README.zh-CN.md)
 
 # Proficiency Studio
 
-A lightweight, zero-bundler Electron AI workbench built for consumer hardware. Run local LLMs via `llama.cpp` (with speculative decoding, multi-shard lazy loading, and Vulkan/Metal GPU acceleration), hand off VRAM automatically to local `stable-diffusion.cpp` image generation, and pair your models with a full suite of local Python, Office, 3D, RAG, and browser/desktop automation tools.
+**Run 35B MoE local LLMs, SDXL image generation, Office document kits, hybrid RAG, and browser automation in one zero-bundler Electron workbench—engineered for consumer laptops.**
 
-All heavy inference engines, model weights, and creative binaries are **strictly optional**—nothing large is bundled in this repository and nothing is auto-downloaded behind your back. You can also connect any OpenAI-compatible external API provider directly in the app.
+*Zero-Bundler Electron · Multi-Engine `llama.cpp` + `stable-diffusion.cpp` · Local-First & OpenAI-Compatible · Bilingual UI*
 
-> **Platform Status**: Developed on **Windows**. Backend compatibility depends on the installed engine and hardware; CUDA/Metal support is not certified by this repository. **macOS** support is implemented (native title-bar buttons, `run_shell`, Windows-only GUI tools excluded) and is currently awaiting community verification.
->
-> **Bilingual UI**: Supports **English (`en`)** and **简体中文 (`zh-CN`)** with instant live switching in **Settings** or **Appearance** (no restart required).
+</div>
 
 ---
 
-## Highlights
+## Why Proficiency Studio?
 
-- **Local Multi-Engine LLM Runtime**: Built-in `llama.cpp` lifecycle management with automatic multi-shard GGUF scanning (detects `per_layer_token_embd` / `ple_ngram_embd` across all shards for lazy CPU offloading), speculative decoding (draft models / native MTP), and LoRA loading.
-- **VRAM-Aware Local Image Generation**: Automatically pauses the local LLM to free VRAM when generating images with `stable-diffusion.cpp` (Illustrious-XL / WAI / NoobAI SDXL checkpoints + optional 4-step DMD2 LoRA), then restores cleanly.
-- **Built-in Agent & Office Workbench**: Local Python 3 execution with bundled kits for Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), charts, audio, SVG, and interactive HTML previews.
-- **Hybrid Local RAG (Zero-Setup Fallback)**: Works out of the box with pure BM25 keyword retrieval; drop in a local GGUF embedding model (CPU-only, zero VRAM overhead) to attempt to upgrade to 72% vector + 28% BM25 hybrid retrieval, plus optional second-stage reranking.
-- **Safe File & Shell Guardrails**: Read-only shell commands run automatically; write/delete commands prompt for confirmation; file deletion uses a recoverable trash directory (`data/agent_trash`).
+Most local AI apps force a trade-off: either a thin chat wrapper that can't produce real work, or a heavyweight stack built for multi-GPU servers that chokes on everyday laptops.
+
+**Proficiency Studio** is engineered from the ground up for **consumer hardware (e.g., 16–32 GB unified-memory laptops)**:
+- **Zero-Bundler Architecture**: Pure Electron + Node.js + SQLite—no Webpack/Vite build maze, fast startup, and effortless debugging or customization.
+- **Squeeze Maximum Value from Local Hardware**: Multi-shard GGUF header inspection, lazy CPU offloading for massive PLE embedding tables, adaptive speculative decoding, and automatic VRAM handoff between LLM chat and SDXL image generation.
+- **Instant Start, Modular Power**: Zero giant binaries bundled. Connect any OpenAI-compatible API in 30 seconds, or drop in local engines and models to progressively unlock offline capabilities.
 
 ---
 
-## Quick Start (Windows & macOS)
+## 5 Highlights Worth Trying First
+
+### 1. Consumer-Grade Local LLM Orchestration (`llama.cpp`)
+- **Multi-Shard Lazy Loading**: Automatically scans GGUF headers across split shards and enables CPU lazy loading (`per_layer_token_embd` / `ple_ngram_embd`) so 35B MoE + 20B n-gram table models run cleanly without exhausting RAM.
+- **Adaptive Speculative Decoding**: Detects built-in MTP weights or companion drafters (`models/drafters/` for MTP / DSpark / DFlash2) and remembers draft depth per model.
+- **Per-Model LoRA & Control Vectors**: Import `.gguf` LoRAs or control vectors (`-2.0` to `2.0` strength) with per-model persistence—switch models without reconfiguring flags.
+- **Precision Context & Sampling**: Exact local tokenization, segmented incremental compaction, transparent sampling controls (no hidden penalty overrides), and instant English / Chinese UI switching.
+
+### 2. VRAM-Aware Local SDXL Image Generation
+When generating images via `stable-diffusion.cpp`, Proficiency Studio automatically pauses the local LLM to free VRAM and restores it afterward—no manual server juggling, no OOM crashes.
+- Supports text-to-image, iterative refinement from the last output (`source_latest`), 1.5x hires upscale, and LoRA stacking (Illustrious-XL / WAI / NoobAI + optional 4-step DMD2 speed LoRA).
+
+### 3. Deliver Real Artifacts, Not Just Chat Text
+Includes a sandboxed Python 3 runtime with bundled kits (`office_kit`, `svg_kit`, `audio_kit`, `creative_kit`, `blender_bridge`):
+- **Office & Media Output**: Generate formatted Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), charts, and audio files—automatically surfaced as file cards in chat.
+- **Live SVG & Interactive HTML Previews**: Render static SVGs and interactive HTML dashboards/reports inline with fullscreen, source view, and export.
+- **Lossless Long-Document Reader**: Instead of lossy summaries, the model searches and reads exact paginated chunks from long attachments and inspects inline `.docx` images on demand.
+
+### 4. Zero-Setup Hybrid RAG + Zero-Bloat Tool Context
+- **Graceful Local RAG**: Works immediately with pure BM25 keyword retrieval; drop a CPU GGUF embedding/reranker model into `models/embedding/` and `models/reranker/` to upgrade to **72% semantic + 28% BM25** hybrid retrieval with 2nd-stage reranking (CPU-only, zero VRAM overhead) across local knowledge bases, long attachments, and web search results.
+- **Progressive Tool Guides (`get_tool_guide`)**: 8 toggleable tool modules whose domain cheat sheets (Office, charts, 3D, typesetting, Godot, SD painting) load only when needed—keeping your system prompt lean.
+
+### 5. Guarded Shell, Files & Browser/Desktop Automation
+- **Risk-Tiered Guardrails**: Read-only shell commands run automatically; write/delete actions require explicit user approval; file deletions route to a recoverable trash folder (`data/agent_trash/`).
+- **Browser & Desktop Control**: Drives your installed Edge/Chrome via Playwright in a dedicated persistent profile (no Chromium download needed) for DOM snapshots, clicks, forms, uploads, and tabs—plus native UI-tree and keyboard/mouse automation on Windows.
+
+---
+
+## 5-Minute Quick Start
 
 ### Prerequisites
-- **Node.js 22.13+** (required for built-in `node:sqlite` in tests) & **npm**
-- **Python 3** (real Python installation; on Windows, avoid Microsoft Store stub aliases—set `PROFICIENCY_PYTHON` if needed)
-- Native build toolchain if rebuilding native modules: **Visual Studio C++ Build Tools** (Windows) or **Xcode Command Line Tools** (macOS)
+- **Node.js 22.13+** (required for built-in `node:sqlite` in tests) & `npm`
+- **Python 3** (real Python installation or venv; on Windows, avoid the Microsoft Store stub alias)
+- For native module rebuilds: Visual Studio C++ Build Tools (Windows) or Xcode Command Line Tools (macOS)
 
-### Run from Source
+### Step 1: Launch from Source
 
-```sh
-cd desktop
+```bash
+git clone https://github.com/jinanzhi/proficiency-studio.git
+cd proficiency-studio/desktop
 npm ci
 npm run rebuild
 npm start
 ```
 
-### Run Tests
+> **Recommended: Use a Dedicated Portable Data Root**
+> ```powershell
+> # Windows PowerShell (run in the same terminal before npm start)
+> $env:PROFICIENCY_ROOT = Join-Path $env:LOCALAPPDATA 'ProficiencyStudio'
+> New-Item -ItemType Directory -Force $env:PROFICIENCY_ROOT | Out-Null
+> $env:PROFICIENCY_PYTHON = (Get-Command python.exe).Source
+> ```
+> ```bash
+> # macOS
+> export PROFICIENCY_ROOT="$HOME/Library/Application Support/ProficiencyStudio"
+> mkdir -p "$PROFICIENCY_ROOT"
+> export PROFICIENCY_PYTHON="$(command -v python3)"
+> ```
+> If `PROFICIENCY_ROOT` is unset, Electron's default `userData` directory is used.
 
-```sh
-cd desktop
-npm test
-```
+### Step 2: 3 Ways to Experience the Best Features
 
-> In restricted environments, point `TEMP` and `TMP` to a writable scratch directory outside this repository.
-
-### Build Distributable Packages
-
-Build on the target OS (signing/notarization credentials are not included):
-
-```sh
-# Windows
-npm run build:win
-
-# macOS
-npm run build:mac
-```
-
-Outputs are written to `dist/`.
+| Path | What to Set Up | Try Asking |
+| :--- | :--- | :--- |
+| **1. Zero-Friction Start (1 min)** | Add any OpenAI-compatible API in Settings (automatically respects system proxy) + `pip install python-docx openpyxl python-pptx matplotlib pillow` | *"Build an interactive HTML quarterly dashboard"* or *"Turn this long report into a formatted Excel workbook with formulas"* |
+| **2. Consumer Local LLM (Recommended)** | Drop `llama-server` into `apps/llama/` and a `.gguf` model into `models/` (for split shards, put all shards together and pick shard 1); optionally add drafters (`models/drafters/`) and control vectors (`control_vectors/`) | Experience lazy-loaded 35B MoE + speculative decoding + per-model Control Vector toggling |
+| **3. Full Creative Workbench** | Add `sd-cli` (`apps/sd/`) + SDXL checkpoint (`models/sd/`); add a CPU embedding model (`models/embedding/`); install `pip install playwright` | *"Paint a rainy cyberpunk street, then warm up the lighting from the last image and upscale 1.5x"* or *"Search my local KB and draft a summary"* |
 
 ---
 
-## Directory Layout & Configuration
+## Architecture & Engineering Highlights
 
-By default, runtime data is stored under Electron's OS `userData` folder. Set the `PROFICIENCY_ROOT` environment variable to use any portable directory:
+```mermaid
+flowchart LR
+  UI["Electron Renderer<br/>Zero-Bundler · Bilingual UI"] <--> IPC["Main Process Orchestrator<br/>SQLite WAL · safeStorage"]
+  IPC --> LLM["llama.cpp Runtime<br/>Lazy PLE · MTP/DSpark · LoRA/CVec"]
+  IPC --> SD["stable-diffusion.cpp<br/>VRAM Handoff · SDXL + LoRA"]
+  IPC --> RAG["CPU Hybrid RAG<br/>BM25 + Embedding + Reranker"]
+  IPC --> API["External OpenAI APIs<br/>Electron net.fetch (System Proxy)"]
+  IPC --> AGENT["Guarded Agent Toolchain<br/>Python Kits · Shell · Playwright · GUI"]
+```
+
+- **Binary GGUF Header Probing**: Inspects the first 12 MiB of every model shard to auto-detect lazy embedding tables, native MTP weights, and vision projectors—no manual CLI flag tuning.
+- **VRAM Lifecycle Arbitration**: Cleanly coordinates teardown, live progress parsing, and reload between `llama.cpp` inference and `stable-diffusion.cpp` generation.
+- **Exact Token Budgeting & Segmented Compaction**: Pairs local `/tokenize` and `/apply-template` probing with incremental summary segments and on-demand original recall to keep KV cache hit rates high.
+- **Progressive Tool Disclosure**: Advertises only active modules and loads specialized guides lazily via `get_tool_guide`, avoiding system-prompt bloat.
+- **Proxy-Aware Networking & Encrypted Credentials**: External API requests use Electron `net.fetch` (respecting OS proxy rules) while loopback `127.0.0.1` stays direct; provider keys are encrypted via OS `safeStorage` inside `data/workspace.sqlite`.
+
+---
+
+## Portable Directory Layout
+
+All runtime data lives under `<PROFICIENCY_ROOT>/` (**never commit this directory or personal keys to Git**):
 
 ```text
 <PROFICIENCY_ROOT>/
 ├── apps/
-│   ├── llama/          # Optional: llama-server(.exe) for local LLMs & CPU RAG
-│   ├── sd/             # Optional: sd-cli(.exe) from stable-diffusion.cpp
-│   └── tools/          # Optional: d2, typst, godot, forma/ (portable creative tools)
+│   ├── llama/          # llama-server(.exe) & companion libs (ports: 1234 chat, 1235 embed, 1236 rerank)
+│   ├── sd/             # stable-diffusion.cpp sd-cli(.exe)
+│   └── tools/          # Optional: d2, typst, godot, forma/
 ├── models/
-│   ├── *.gguf          # Optional: Local LLM weights & mmproj files
-│   ├── embedding/      # Optional: CPU GGUF embedding model for hybrid RAG
-│   ├── reranker/       # Optional: CPU GGUF reranker model for 2nd-stage reranking
-│   └── sd/             # Optional: SDXL checkpoints (.safetensors) & VAE
-├── loras/              # Optional: LLM GGUF LoRA adapters only
+│   ├── *.gguf          # Local LLM weights (keep numbered shards together) & mmproj files
+│   ├── drafters/       # Optional: companion MTP / DSpark / DFlash2 drafter GGUFs
+│   ├── embedding/      # Optional: CPU GGUF embedding (EmbeddingGemma 2 > Qwen3-Embedding / BGE-M3)
+│   ├── reranker/       # Optional: CPU GGUF reranker (Qwen3-Reranker / BGE-Reranker)
+│   ├── sd/             # Optional: SDXL checkpoints (.safetensors)
+│   ├── sd_loras/       # Optional: SD LoRAs (e.g., 4-step DMD2)
+│   └── sd_vae/         # Optional: TAESD fast decoder
+├── loras/              # Optional: LLM GGUF LoRA adapters
+├── control_vectors/    # Optional: LLM GGUF control vectors (remembered per model)
 └── data/
-    ├── runtime.json    # Local inference configuration (providers/preferences: data/workspace.sqlite)
-    └── agent_trash/    # Recoverable trash for file-management tools
+    ├── workspace.sqlite # Chats, projects, preferences & encrypted provider credentials
+    ├── runtime.json     # Local inference settings
+    └── agent_trash/     # Recoverable trash for file-management tools
 ```
 
-> Never commit your `PROFICIENCY_ROOT`, `data/`, `models/`, `loras/`, `apps/`, API keys, or personal character cards.
-
 ---
 
-## Built-in Tools & Capabilities
+## Built-in Tools & Optional Modules
 
-Tools are organized into 8 toggleable modules plus an on-demand guide loader (`get_tool_guide`) so unused tool documentation never bloats your context window:
+Missing optional engines or packages automatically hide the corresponding tool or fall back gracefully—never blocking startup or chat:
 
-| Module | Exposed Tool Calls | What It Does |
+| Module | Exposed Tools | How to Unlock (All Optional) |
 | :--- | :--- | :--- |
-| **Local Image Gen** (`generate_image`) | `sd_paint_png` | Text-to-image, iterative refinement (`source_latest`), 1.5x upscale, and LoRA stacking via `stable-diffusion.cpp`. Hidden automatically if no SD binary/model is present. |
-| **Web Research** (`web_search`) | `web_search`, `fetch_webpage` | Concurrent web search with automatic RAG denoising/reranking, plus deep full-page reading (up to 3 pages per call). |
-| **Python & Office Kits** (`run_python`) | `run_python` | Runs Python 3 scripts with built-in kits (`office_kit`, `svg_kit`, `audio_kit`, `creative_kit`, `blender_bridge`). Output files render automatically as cards in chat. |
-| **SVG & HTML Preview** (`render_svg`) | Interactive chat renderer + `show_file` | Renders static SVG vector graphics and interactive HTML reports/dashboards directly in the conversation with fullscreen and export support. |
-| **Long Attachment Reader** (`attachment_reader`) | `list_attachments`, `search_attachment`, `read_attachment_chunks`, `inspect_attachment_image` | Lossless, on-demand chunked reading for long documents and inline `.docx` image inspection (session-scoped). |
-| **Local Shell & Files** (`local_agent`) | `run_powershell` / `run_readonly_powershell` (`run_shell` on macOS/Linux), `read_file`, `edit_file`, `search_files`, `show_file`, `manage_files`, `update_multistep_todo` | Controlled shell (read-only auto-allowed, write/delete requires confirmation), paginated file reads, targeted edits, directory search, and recoverable `trash`. |
-| **Unified RAG & Local KB** (`local_kb`) | `search_knowledge_base` | Searches user-configured local knowledge-base folders and automatically denoises long web pages and attachments. Hidden until KB directories are configured. |
-| **Browser & Desktop Automation** (`desktop_automation`) | `browser_control`, `desktop_gui` *(Windows only)* | Controls your dedicated persistent Edge/Chrome profile (sign in separately) (snapshot, click, fill, upload, tabs) without downloading Chromium; Windows adds UI-tree & mouse/keyboard automation. |
-| **On-Demand Tool Guides** | `get_tool_guide` | Lets the model pull concise cheat sheets on demand (`office`, `chart`, `audio`, `design`, `blender`, `cad_3d`, `godot`, `web_animation`, `sd_paint`, `local_skills`, `plugins`). |
+| **Local Image Gen** | `sd_paint_png` | `apps/sd/sd-cli` + `models/sd/*.safetensors` (optional `models/sd_loras/`) |
+| **Web Research** | `web_search`, `fetch_webpage` | Ready out of the box (concurrent search + RAG denoising & deep reading) |
+| **Python & Office Kits** | `run_python` | `<python> -m pip install python-docx openpyxl python-pptx matplotlib pillow` |
+| **SVG / HTML Preview** | Inline interactive cards + `show_file` | Ready out of the box |
+| **Long Attachment Reader** | `list_attachments`, `search_attachment`, `read_attachment_chunks`, `inspect_attachment_image` | Ready out of the box (lossless session-scoped chunk reading) |
+| **Shell & File Guardrails** | `run_powershell` / `run_shell`, `read_file`, `edit_file`, `search_files`, `manage_files`, `update_multistep_todo` | Ready out of the box (read-only auto-allowed, write/delete approval, trash) |
+| **Unified RAG & Local KB** | `search_knowledge_base` | Add KB folders in Settings; drop `models/embedding/` for hybrid retrieval |
+| **Browser & Desktop Control** | `browser_control`, `desktop_gui` (Windows) | `pip install playwright` (reuses Edge/Chrome); Windows GUI adds `pywinauto pyautogui mss pillow pyperclip` |
+| **3D / Design / Game Kits** | Loaded on demand via `get_tool_guide` | Blender (auto-detected or `BLENDER_BIN`), `forma-3d`, D2, Typst, `vtracer`, Godot 4 |
+
+> **Roleplay Workspace** — Supports standard character card import and multi-tier intensity presets (built-in templates include adult-oriented tiers; personal character cards are not distributed).
 
 ---
 
-## Optional External Dependencies & Graceful Degradation
+## Testing, Packaging & Platform Status
 
-No heavy weights or third-party binaries are bundled or auto-downloaded when you clone or start the app. Proficiency Studio dynamically probes installed binaries (`lib/tool-capabilities.cjs`, `tools.cjs`, `rag-engine.cjs`) and gracefully hides or degrades missing capabilities:
+```bash
+# Run test suite (inside desktop/)
+npm test
 
-| Capability | Recommended Component & Location | What Happens If Missing |
-| :--- | :--- | :--- |
-| **Local LLM Engine** | [`llama.cpp` releases](https://github.com/ggml-org/llama.cpp/releases) (`apps/llama/`) + any `.gguf` weights (`models/`), e.g. [Qwen4-35B-A3B-Uncensored-Heretic-v2](https://huggingface.co/OS-Software/Qwen4-35B-A3B-Uncensored-Heretic-v2-GGUF), [Gemma4-26B-A4B-MTP](https://huggingface.co/HauhauCS/Gemma4-26B-A4B-QAT-Uncensored-HauhauCS-Balanced-MTP), or [Qwen3-0.6B](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF) as a small standalone chat model (not a universal draft model) | Local inference is unavailable, but the app starts normally and works immediately with any external OpenAI-compatible API provider configured in Settings. |
-| **Hybrid RAG (Embedding & Reranker)** | Place a GGUF embedding model in `models/embedding/` (priority: `EmbeddingGemma 2` > `EmbeddingGemma` > `Qwen3-Embedding` / `BGE-M3`). Optionally place a GGUF reranker (`Qwen3-Reranker` / `BGE-Reranker`) in `models/reranker/`. Runs CPU-only via `llama-server --embedding` (zero VRAM impact). | **No error.** Long attachments, web search denoising, and local KB seamlessly fall back to pure **BM25 keyword retrieval**. |
-| **Local Image Generation** | [`stable-diffusion.cpp` releases](https://github.com/leejet/stable-diffusion.cpp/releases) (`apps/sd/sd-cli`) + SDXL checkpoint in `models/sd/` (e.g. [Illustrious-XL v1.1](https://huggingface.co/OnomaAIResearch/Illustrious-XL-v1.1), WAI, or NoobAI; optional DMD2 4-step LoRA in `models/sd_loras/`) | `sd_paint_png` is automatically hidden from the model's tool list; chat and all other tools are unaffected. |
-| **3D Creation (Blender & Forma)** | [Blender](https://www.blender.org/download/) (auto-detected from system install or `PATH`, or set `BLENDER_BIN`) for characters/materials/animation; `forma-3d` (`npm install --prefix apps/tools/forma forma-3d`) for parametric hard-surface CAD | `blender` and/or `cad_3d` capabilities and prompt rules are automatically hidden; `run_python` still works for normal scripts. |
-| **Design, Typesetting & Game Engine** | [D2](https://github.com/terrastruct/d2/releases) (diagrams), [Typst](https://github.com/typst/typst/releases) (PDF typesetting), `vtracer` (`pip install vtracer`, raster-to-SVG), [Godot 4](https://github.com/godotengine/godot/releases) (2D/3D games) — place binaries in `apps/tools/` or `PATH` | Missing `design` / `godot` guides are automatically hidden from `get_tool_guide`; zero impact on startup or chat. |
-| **Office Document Generation** | [Python 3](https://www.python.org/downloads/) + `pip install python-docx openpyxl python-pptx` | App starts and chats normally; missing packages are only reported if the model actually executes a Word/Excel/PPT generation script. |
-| **Browser & Desktop Automation** | `pip install playwright` (reuses your installed Edge/Chrome; no Chromium download needed). On Windows, add `pywinauto pyautogui mss pillow pyperclip` for `desktop_gui`. | App starts normally; missing packages only surface if you enable and invoke browser or desktop GUI actions (`desktop_gui` is disabled on macOS). |
+# Build distributable packages on the target OS (outputs to dist/ at repo root)
+npm run build:win
+npm run build:mac
+```
 
----
+- **Platform Support**: Primarily developed and battle-tested on **Windows**; **macOS** support (native title bar, `run_shell`, Windows-only GUI tools excluded) is implemented and open for community testing and PRs.
+- **Bilingual UI**: Built-in **English (`en`)** and **简体中文 (`zh-CN`)** with instant switching in Settings.
 
 ## License
 
-MIT License. Bundled Lucide icon license is preserved in `desktop/LICENSE-Lucide.txt`.
-
-## Setup details and limits (source-verified)
-
-All `apps/`, `models/` and `loras/` paths above are **relative to the runtime data root, not the Git checkout**. Set it before launching from the same terminal:
-
-```powershell
-# Windows PowerShell; choose a user-owned directory outside the checkout
-$env:PROFICIENCY_ROOT = Join-Path $env:LOCALAPPDATA 'ProficiencyStudio'
-$env:PROFICIENCY_PYTHON = (Get-Command python.exe).Source
-# In the checkout's desktop directory:
-npm start
-```
-
-```sh
-# macOS; create the directory before starting
-export PROFICIENCY_ROOT="$HOME/Library/Application Support/ProficiencyStudio"
-mkdir -p "$PROFICIENCY_ROOT"
-export PROFICIENCY_PYTHON="$(command -v python3)"
-# In the checkout's desktop directory:
-npm start
-```
-
-Create the selected root on Windows too if needed. Without an override Electron uses its userData location. Environment variables apply to this terminal and its child processes; launchers must receive them separately. `npm ci` downloads Electron and npm dependencies; packaging may download build helpers. Optional Python package installation can be offered during tool execution with approval.
-
-- External API: configure the provider URL, API key and exact model ID in Settings and select it for the conversation. Credentials/preferences are stored in `data/workspace.sqlite`, not `data/runtime.json` (local inference settings only).
-- Engines: extract the complete matching release, including companion libraries. `LLAMA_BIN` overrides the chat engine only; RAG currently requires a server in `apps/llama/`. Default local ports are 1234 (chat), 1235 (embedding), 1236 (reranking). Free these ports before using local services.
-- GGUF: keep all numbered shards together under `models/` and select the first shard. Match vision projectors to the base model. Startup waits 300 seconds; header detection scans up to 12 MiB per shard. Lazy/speculative flags require compatible engine builds; arbitrary upstream binaries may reject specialized flags. No universal model/drafter pairing or speedup is guaranteed.
-- Speculation: supported external assistant/MTP/DSpark/DFlash GGUF files belong in `models/drafters/`. Detection is model-family and filename dependent (`runtime.cjs: findDrafter`). Obtain a matching drafter from the model publisher; do not use Qwen3-0.6B as a generic replacement. Disable speculation if unavailable.
-- SD: checkpoints go in `models/sd/`; **SD LoRAs go in `models/sd_loras/`**, whereas `loras/` is for LLM GGUF adapters. Optional TAESD decoder files go in `models/sd_vae/`. Do not assume every VAE or newer diffusion architecture is supported. Use the upstream model's instructions and matching backend.
-- Python: install packages into the exact interpreter selected by `PROFICIENCY_PYTHON`, using `<python> -m pip install python-docx openpyxl python-pptx matplotlib pillow`. Optional: `playwright` for browsers, `vtracer` for vectorization; Windows GUI additionally uses `pywinauto pyautogui mss pyperclip`. A virtual environment is recommended; point PROFICIENCY_PYTHON to its executable. Bundled helper modules need no separate pip package.
-- Browser: install Edge/Chrome separately and `playwright` into the selected Python environment. The application opens a dedicated profile; log in there. macOS browser discovery currently needs a supported executable on PATH or an already running browser CDP endpoint (default 9222); installing a .app alone does not guarantee discovery. Do not expose the debugging port externally.
-- Creative binaries: run the Forma install command from the **data root**, or give npm an absolute prefix into that root. D2/Typst/Godot must be executable on PATH or under apps/tools with recognized names. Blender bridge honors BLENDER_BIN; macOS capability discovery may require that variable even for an installed Blender.app.
-- RAG: set knowledge-base folders in the app. Embedding/reranker files alone do not guarantee compatibility; engine startup failure falls back to lexical retrieval. Only the source's supported text extensions are indexed directly.
-- Roleplay: card import and generic role templates are included. The six built-in intensity rules are included and inserted after the voice reference. They contain adult-oriented content. Personal character cards are not distributed.
-
-Model links above are publisher examples, not verified downloads or compatibility certifications. Follow the original licenses; choose model size/quantization for available RAM/VRAM. Build output is `dist/` at repository root. macOS remains community-verification status.
-
-## Control vectors
-
-Optional compatible GGUF control vectors belong in `control_vectors/` under the runtime data root. Select a vector in Model Management, enable it and adjust strength (-2 to 2). Selections are remembered per model. The engine must support control-vector flags; filename compatibility checks are only a heuristic, so obtain a vector trained for the exact base model. No vectors are bundled.
+Released under the **MIT License**. Bundled Lucide icon license is preserved in `desktop/LICENSE-Lucide.txt`.
