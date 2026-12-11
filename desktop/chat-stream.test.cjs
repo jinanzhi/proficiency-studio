@@ -3,6 +3,13 @@ const assert=require('node:assert/strict');
 const {streamAnswer}=require('./chat-stream.cjs');
 const sse=deltas=>new Response(deltas.map(delta=>'data: '+JSON.stringify({choices:[{delta}]})).join('\r\n')+'\r\ndata: [DONE]');
 function run(post,extra={}){return streamAnswer({post,messages:[{role:'user',content:'23+19?'}],options:{max_tokens:2048,chat_template_kwargs:{enable_thinking:true}},local:true,onDelta:()=>{},...extra});}
+
+test('DONE ends generation even when the server keeps the connection open',async()=>{
+  let cancelled=false;
+  const body=new ReadableStream({start(c){c.enqueue(new TextEncoder().encode('data: '+JSON.stringify({choices:[{delta:{content:'42'}}]})+'\n\ndata: [DONE]\n\n'));},cancel(){cancelled=true;}});
+  const result=await run(async()=>new Response(body));
+  assert.equal(result.content,'42');assert.equal(cancelled,true);
+});
 test('正常思考和正文分别保存，不重复请求',async()=>{
   let calls=0;const result=await run(async()=>{calls++;return sse([{reasoning_content:'计算'},{content:'42'}]);});
   assert.deepEqual(result,{content:'42',reasoning:'计算'});assert.equal(calls,1);
@@ -49,4 +56,27 @@ test('Inkling 等仅使用 reasoning_effort 的本地模型补答时不注入 re
   assert.equal(requests[1].chat_template_kwargs.enable_thinking,false);
   assert.ok(!('reasoning_budget_tokens' in requests[1]));
   assert.equal(result.content,'连接成功');
+});
+
+test('缺少开头 <think> 仅输出 </think> 时自动将前半段归入思考并清理标签（支持跨分片）',async()=>{
+  const result=await run(async()=>sse([
+    {content:'先拟一版草稿。'},
+    {content:'</th'},
+    {content:'ink>\n正式回复正文。'}
+  ]));
+  assert.deepEqual(result,{content:'正式回复正文。',reasoning:'先拟一版草稿。'});
+});
+
+test('Qwen4 仅有思考时补答将 reasoning_effort 置为 off 而非保留高档位',async()=>{
+  const requests=[];
+  const result=await run(async body=>{requests.push(body);return requests.length===1?sse([{reasoning:'推演中'}]):sse([{content:'最终正文'}]);},{
+    local:true,
+    options:{max_tokens:2048,reasoning_effort:'high',reasoning_budget_tokens:512,chat_template_kwargs:{enable_thinking:true,reasoning_effort:'high'}}
+  });
+  assert.equal(requests.length,2);
+  assert.equal(requests[1].reasoning_effort,'off');
+  assert.equal(requests[1].chat_template_kwargs.reasoning_effort,'off');
+  assert.equal(requests[1].chat_template_kwargs.enable_thinking,false);
+  assert.equal(requests[1].reasoning_budget_tokens,0);
+  assert.equal(result.content,'最终正文');
 });

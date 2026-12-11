@@ -161,3 +161,7 @@ Create the selected root on Windows too if needed. Without an override Electron 
 - Roleplay: card import and generic role templates are included. The six built-in intensity rules are included and inserted after the voice reference. They contain adult-oriented content. Personal character cards are not distributed.
 
 Model links above are publisher examples, not verified downloads or compatibility certifications. Follow the original licenses; choose model size/quantization for available RAM/VRAM. Build output is `dist/` at repository root. macOS remains community-verification status.
+
+## Control vectors
+
+Optional compatible GGUF control vectors belong in `control_vectors/` under the runtime data root. Select a vector in Model Management, enable it and adjust strength (-2 to 2). Selections are remembered per model. The engine must support control-vector flags; filename compatibility checks are only a heuristic, so obtain a vector trained for the exact base model. No vectors are bundled.

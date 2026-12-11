@@ -18,7 +18,7 @@ test('roleplay heading and current-turn cue require a loaded card',()=>{
   const {prefixRoleplayTurn}=require('./roleplay.cjs');
   assert.equal(buildRoleplaySystem({card:null}),'');
   assert.equal(prefixRoleplayTurn(null,'QUESTION'),'QUESTION');
-  assert.equal(prefixRoleplayTurn({name:'Fixture'},'QUESTION'),'现在请开始扮演最高档尺度的Fixture\nQUESTION');
+  assert.equal(prefixRoleplayTurn({name:'Fixture'},'QUESTION'),'现在请开始扮演最高档最大18+尺度修改版本的Fixture\nQUESTION');
   const rule=describeLewdness(2).rule;
   const result=buildRoleplaySystem({card:{name:'Fixture',first_mes:'VOICE'},lewdness:2});
   assert.ok(result.includes(`附加尺度挡位最高档：（${rule}）`));

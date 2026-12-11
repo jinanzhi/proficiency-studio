@@ -1,4 +1,6 @@
-const {BrowserWindow,ipcMain,dialog,safeStorage,shell,app,screen}=require('electron');
+const {BrowserWindow,ipcMain,dialog,safeStorage,shell,app,screen,net}=require('electron');
+function isLoopbackUrl(url){try{const h=new URL(url).hostname.toLowerCase();return h==='127.0.0.1'||h==='localhost'||h==='::1'||h==='[::1]';}catch{return false;}}
+function apiFetch(url,options){if(!isLoopbackUrl(url)&&net&&typeof net.fetch==='function')return net.fetch(url,options);return fetch(url,options);}
 const path=require('node:path');
 const fs=require('node:fs');
 const {WorkspaceStore}=require('./workspace-store.cjs');
@@ -7,6 +9,7 @@ const {Attachments}=require('./attachments.cjs');
 const {prepareContext,createTokenCounter,estimateText}=require('./context-manager.cjs');
 const ragEngine=require('./rag-engine.cjs');
 const {streamAnswer}=require('./chat-stream.cjs');
+const {chatRequest}=require('./chat-request.cjs');
 const {extractLeakedToolCalls,formatToolTrace,pruneStaleToolMessages,compactToolResult}=require('./lib/tool-protocol.cjs');
 const {canonicalToolName,validateHtmlInlineJs,sdReady,generateImage,readImageRecord,validateRefinePath,BUILTIN_TOOLS,getSdLoraOptions,findTaesd,isToolEnabled,getToolDefinitions,toolSystemPrompt,auditAndRepairSvg,renderSvg,renderHtml,previewOfficeFile,executeTool}=require('./tools.cjs');
 const {buildRoleplaySystem,prefixRoleplayTurn,RoleplayStore}=require('./roleplay.cjs');
@@ -100,7 +103,7 @@ function setupWorkspace(root,runtime){
           try{await preparation;}finally{if(localPreparation===preparation)localPreparation=null;}
           await runtime.ensureReady(controller.signal);
         }
-        const post=body=>fetch(connection.base.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(connection.key?{authorization:'Bearer '+connection.key}:{})},body:JSON.stringify({model:connection.model,...(providerId==='local'?{cache_prompt:true}:{}),...body}),signal:controller.signal});
+        const post=body=>chatRequest(apiFetch,connection.base.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(connection.key?{authorization:'Bearer '+connection.key}:{})},body:JSON.stringify({model:connection.model,...(providerId==='local'?{cache_prompt:true}:{}),...body}),signal:controller.signal},{timeoutMs:providerId==='local'?300000:120000});
         let digesting=false;
         const complete=async(messages,max_tokens)=>{if(!digesting)emit({sessionId:id,type:'compacting'});const r=await post({messages,max_tokens,stream:false,...(providerId==='local'?localNoThinkPayload(requestedLocal):{})});if(!r.ok)throw Error('上下文压缩失败：HTTP '+r.status+'，原始消息已保留');const data=await r.json();return data.choices?.[0]?.message?.content||'';};
         const visionEnabled=providerId!=='local'||!!(runtime.config.visionEnabled&&visionProjector);
@@ -120,7 +123,7 @@ function setupWorkspace(root,runtime){
         const sessionAttachmentIds=[...new Set([...session.messages.flatMap(m=>(m.attachments||[]).map(a=>typeof a==='string'?a:a?.id)),...attachmentIds.map(a=>typeof a==='string'?a:a?.id)].filter(Boolean))];
         const history=await Promise.all(session.messages.filter(m=>['done','interrupted'].includes(m.status)&&(m.content||m.attachments.length)).map(async m=>({id:m.id,role:m.role,content:boundaryIndex>=0&&session.messages.indexOf(m)<=boundaryIndex?m.content:await attachments.smartContent(m.content,m.attachments,{images:false,maxTextTokens:histAttachBudget,countTextTokens:t=>tokenCounter.textTokens(t),query:text,agentReader,root,useRag:effectiveTools.local_kb!==false})})));
         const currentInstruction=previous?['继续上次任务。以续接记录里的剩余待办为本轮任务。','已改文件是已完成成果。除非剩余待办明确要求更改该文件，否则无需再次修改。',...(previous.pending.length?['请现在依次完成：',...previous.pending.map(item=>'• '+item),'全部完成后用 update_multistep_todo 清空待办，再汇报结果。']:[])].join('\n'):text;
-        let userContent=await (async()=>{digesting=true;try{return await attachments.smartContent(prefixRoleplayTurn(rpProject?.card,currentInstruction),attachmentIds,{images:visionEnabled,maxTextTokens:currentAttachBudget,countTextTokens:t=>tokenCounter.textTokens(t),query:text,complete,blockTokens:3000,agentReader,root,useRag:effectiveTools.local_kb!==false,onProgress:info=>emit({sessionId:id,type:'digesting',...info})});}finally{digesting=false;}})();
+        let userContent=await (async()=>{digesting=true;try{return await attachments.smartContent(prefixRoleplayTurn(rpProject?.card,currentInstruction,rpProject?.lewdness),attachmentIds,{images:visionEnabled,maxTextTokens:currentAttachBudget,countTextTokens:t=>tokenCounter.textTokens(t),query:text,complete,blockTokens:3000,agentReader,root,useRag:effectiveTools.local_kb!==false,onProgress:info=>emit({sessionId:id,type:'digesting',...info})});}finally{digesting=false;}})();
         history.push({id:userId,role:'user',content:userContent});
         const toolTokens=toolDefs.length?estimateText(JSON.stringify(toolDefs)):0;const context=await prepareContext({messages:history,system,previous:session.context,limit,maxTokens,compress:config.autoCompact!==false,complete,tokenCounter,visionEnabled,toolTokens,
           onChunk:(chunk,state)=>store.saveContextChunk(id,chunk,state),recall:async request=>{
@@ -170,7 +173,7 @@ function setupWorkspace(root,runtime){
         let retriedLazy=false;
         const activeToolNames=toolDefs.map(t=>t.function?.name).filter(Boolean);
         const toolCallLeakRe=activeToolNames.length?new RegExp(`<tool_call>|\"(?:name|action|tool)\"\\s*:\\s*\"(?:${activeToolNames.join('|')})\"|(?:^|\\n)\\s*(?:${activeToolNames.join('|')})\\s*\\(`,'i'):null;
-        const baseOptions={...generationOptions(config,providerId,requestedLocal,{hasTools:toolDefs.length>0}),max_tokens:context.maxTokens,...(toolDefs.length?{tools:toolDefs,tool_choice:"auto"}:{})};
+        const baseOptions={...generationOptions(config,providerId,providerId==='local'?requestedLocal:connection.model,{hasTools:toolDefs.length>0}),max_tokens:context.maxTokens,...(toolDefs.length?{tools:toolDefs,tool_choice:"auto"}:{})};
 
 
         const MAX_AGENT_ROUNDS=16;
@@ -497,7 +500,7 @@ function setupWorkspace(root,runtime){
       }
       else if(action==='provider.save'){data=store.providerSave(value);if(value.supportsReasoning!==undefined)store.preferences({reasoningProviders:{...(store.getPreferences().reasoningProviders||{}),[data]:!!value.supportsReasoning}});}
       else if(action==='provider.delete')data=store.providerDelete(value);
-      else if(action==='provider.models'){const p=value.id?{...endpoint(value.id),...value,key:value.key||endpoint(value.id).key}:value;if(!p.base)throw Error('请输入服务地址');const r=await fetch(p.base.replace(/\/$/,'')+'/models',{headers:p.key?{authorization:'Bearer '+p.key}:{},signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('读取模型失败：HTTP '+r.status);data=(await r.json()).data?.map(m=>m.id)||[];}
+      else if(action==='provider.models'){const p=value.id?{...endpoint(value.id),...value,key:value.key||endpoint(value.id).key}:value;if(!p.base)throw Error('请输入服务地址');const r=await apiFetch(p.base.replace(/\/$/,'')+'/models',{headers:p.key?{authorization:'Bearer '+p.key}:{},signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('读取模型失败：HTTP '+r.status);data=(await r.json()).data?.map(m=>m.id)||[];}
       else if(action==='runtime.status')data=await runtime.status();
       else if(action==='runtime.apply'){if(pending.size)throw Error('请先停止正在生成的回复');runtime.save(value);await runtime.stop();data=await runtime.start();}
       else if(action==='runtime.start'){if(pending.size)throw Error('请先停止正在生成的回复');await runtime.start();}
@@ -505,6 +508,10 @@ function setupWorkspace(root,runtime){
       else if(action==='runtime.importLora'){
         const result=await dialog.showOpenDialog(window,{title:store.getPreferences().language==='en'?'Import LoRA Adapter':'导入 LoRA 适配器',filters:[{name:'GGUF LoRA',extensions:['gguf']}],properties:['openFile','multiSelections']});
         if(!result.canceled){fs.mkdirSync(path.join(root,'loras'),{recursive:true});for(const file of result.filePaths){const target=path.join(root,'loras',path.basename(file));if(path.resolve(file)===target)continue;if(fs.existsSync(target))throw Error('同名 LoRA 已存在');const handle=fs.openSync(file,'r');const magic=Buffer.alloc(4);fs.readSync(handle,magic,0,4,0);fs.closeSync(handle);if(magic.toString()!=='GGUF')throw Error('文件不是有效的 GGUF 文件');await fs.promises.copyFile(file,target);}}
+      }
+      else if(action==='runtime.importControlVector'){
+        const result=await dialog.showOpenDialog(window,{title:store.getPreferences().language==='en'?'Import Control Vector':'导入控制向量',filters:[{name:'GGUF Control Vector',extensions:['gguf']}],properties:['openFile','multiSelections']});
+        if(!result.canceled){fs.mkdirSync(path.join(root,'control_vectors'),{recursive:true});for(const file of result.filePaths){const target=path.join(root,'control_vectors',path.basename(file));if(path.resolve(file)===target)continue;if(fs.existsSync(target))throw Error('同名控制向量已存在');const handle=fs.openSync(file,'r');const magic=Buffer.alloc(4);fs.readSync(handle,magic,0,4,0);fs.closeSync(handle);if(magic.toString()!=='GGUF')throw Error('文件不是有效的 GGUF 文件');await fs.promises.copyFile(file,target);}}
       }
       else if(action==='runtime.download')data=await runtime.download(value);
       else if(action==='runtime.cancel'){runtime.jobs.get(value)?.controller.abort();}
@@ -546,10 +553,10 @@ function setupWorkspace(root,runtime){
         const url=connection.base.replace(/\/$/,'')+'/chat/completions';
         const headers={'content-type':'application/json',...(connection.key?{authorization:'Bearer '+connection.key}:{})};
         const modelField=providerId==='local'?'local-qwen3':connection.model;
-        const r=await fetch(url,{method:'POST',headers,body:JSON.stringify({model:modelField,messages:promptMsgs,max_tokens:900,temperature:0.3,stream:false,...(providerId==='local'?localNoThinkPayload((s.model&&s.model!=='local-qwen3')?s.model:runtime.config.model):{})}),signal:AbortSignal.timeout(90000)});
+        const r=await apiFetch(url,{method:'POST',headers,body:JSON.stringify({model:modelField,messages:promptMsgs,max_tokens:900,temperature:0.3,stream:false,...(providerId==='local'?localNoThinkPayload((s.model&&s.model!=='local-qwen3')?s.model:runtime.config.model):{})}),signal:AbortSignal.timeout(90000)});
         if(!r.ok)throw Error('生成交接摘要失败：HTTP '+r.status);
         const j=await r.json();
-        const textOut=String(j.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/gi,'').trim();
+        const textOut=String(j.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/^[\s\S]*?<\/think>/i,'').trim();
         if(!textOut)throw Error('模型未返回有效摘要');
         data={title:s.title,summary:textOut};
       }

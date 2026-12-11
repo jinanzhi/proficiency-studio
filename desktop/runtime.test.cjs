@@ -359,3 +359,56 @@ test('split GGUF shards: detects per_layer_token_embd and mtp in shard 2 and emi
     assert.equal(args[args.indexOf('-ot')+1],'(per_layer_token_embd|ple_ngram_embd)=CPU');
   }finally{fs.rmSync(tmp,{recursive:true,force:true});}
 });
+
+test('control-vector 按模型独立记忆、自动挂载并正确生成 --control-vector / --control-vector-scaled 参数',()=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'proficiency-cvec-'));
+  try{
+    fs.mkdirSync(path.join(tmp,'models'),{recursive:true});
+    fs.mkdirSync(path.join(tmp,'control_vectors'),{recursive:true});
+    const mQ4='Qwen4-35B-A3B-Unbound.gguf';
+    const mG4='Gemma4-26B-A4B-QAT.gguf';
+    fs.writeFileSync(path.join(tmp,'models',mQ4),'GGUF');
+    fs.writeFileSync(path.join(tmp,'models',mG4),'GGUF');
+    const cvQ4='qwen4-35b-a3b-cvec-nht.gguf';
+    const cvGen='generic-style-cvec.gguf';
+    fs.writeFileSync(path.join(tmp,'control_vectors',cvQ4),'GGUF');
+    fs.writeFileSync(path.join(tmp,'control_vectors',cvGen),'GGUF');
+    const r=new Runtime(tmp);
+    r.save({model:mQ4,controlVector:cvQ4,controlVectorEnabled:true,controlVectorScale:1.25});
+    assert.equal(r.config.controlVector,cvQ4);
+    assert.equal(r.config.controlVectorEnabled,true);
+    assert.equal(r.config.controlVectorScale,1.25);
+    const argsScaled=r.buildServerArgs(path.join(tmp,'models',mQ4),'','',path.join(tmp,'control_vectors',cvQ4));
+    const idx=argsScaled.indexOf('--control-vector-scaled');
+    assert.ok(idx>=0);
+    assert.equal(argsScaled[idx+1],path.join(tmp,'control_vectors',cvQ4));
+    assert.equal(argsScaled[idx+2],'1.25');
+
+    // Switch to Gemma4 -> Qwen4 vector must not carry over; incompatible mount must throw
+    r.save({model:mG4});
+    assert.equal(r.config.controlVector,'');
+    assert.equal(r.config.controlVectorEnabled,false);
+    assert.throws(()=>r.save({model:mG4,controlVector:cvQ4,controlVectorEnabled:true}),/不匹配/);
+
+    // Switch back to Qwen4 -> remembers vector, scale, and enabled state automatically
+    r.save({model:mQ4});
+    assert.equal(r.config.controlVector,cvQ4);
+    assert.equal(r.config.controlVectorEnabled,true);
+    assert.equal(r.config.controlVectorScale,1.25);
+
+    // Disable toggle keeps file binding remembered but omits CLI flag
+    r.save({controlVectorEnabled:false});
+    assert.equal(r.config.controlVector,cvQ4);
+    assert.equal(r.config.controlVectorEnabled,false);
+    const argsOff=r.buildServerArgs(path.join(tmp,'models',mQ4),'','',path.join(tmp,'control_vectors',cvQ4));
+    assert.ok(!argsOff.includes('--control-vector')&&!argsOff.includes('--control-vector-scaled'));
+
+    // Scale 1.0 uses --control-vector
+    r.save({controlVectorEnabled:true,controlVectorScale:1.0});
+    const argsUnit=r.buildServerArgs(path.join(tmp,'models',mQ4),'','',path.join(tmp,'control_vectors',cvQ4));
+    assert.ok(argsUnit.includes('--control-vector'));
+    assert.ok(!argsUnit.includes('--control-vector-scaled'));
+  }finally{
+    fs.rmSync(tmp,{recursive:true,force:true});
+  }
+});

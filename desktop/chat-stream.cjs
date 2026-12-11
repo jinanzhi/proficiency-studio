@@ -26,16 +26,52 @@ async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToo
     toolCalls=[];
     const response=await post(body);
     if(!response.ok){const text=await response.text();let reason;try{const error=JSON.parse(text);reason=error.error?.message||error.message;}catch{}throw Error(reason||'请求失败：HTTP '+response.status);}
-    const decoder=new TextDecoder();let buffer='',raw='',separate='',loopBroken=false,lastLoopCheck=0;
+    const decoder=new TextDecoder();let buffer='',raw='',separate='',loopBroken=false,lastLoopCheck=0,finished=false;
     function publish(final=false){
       if(loopBroken)return separate;
-      let answer='',thought='',rest=raw,inside=false;
+      let answer='',thought='',rest=raw,inside=false,seenOpenThink=false;
+      const openTag='<think>',closeTag='</think>';
       while(rest){
-        const tag=inside?'</think>':'<think>',index=rest.indexOf(tag);
-        if(index<0){let held=0;if(!final)for(let n=1;n<tag.length;n++)if(rest.endsWith(tag.slice(0,n)))held=n;
-          const text=held?rest.slice(0,-held):rest;if(inside)thought+=text;else answer+=text;break;}
-        if(inside)thought+=rest.slice(0,index);else answer+=rest.slice(0,index);
-        rest=rest.slice(index+tag.length);inside=!inside;
+        if(inside){
+          const index=rest.indexOf(closeTag);
+          if(index<0){
+            let held=0;
+            if(!final)for(let n=1;n<closeTag.length;n++)if(rest.endsWith(closeTag.slice(0,n)))held=n;
+            thought+=held?rest.slice(0,-held):rest;
+            break;
+          }
+          thought+=rest.slice(0,index);
+          rest=rest.slice(index+closeTag.length);
+          inside=false;
+        }else{
+          const openIdx=rest.indexOf(openTag);
+          const closeIdx=rest.indexOf(closeTag);
+          if(openIdx<0&&closeIdx<0){
+            let held=0;
+            if(!final){
+              for(const t of [openTag,closeTag]){
+                for(let n=1;n<t.length;n++)if(rest.endsWith(t.slice(0,n))&&n>held)held=n;
+              }
+            }
+            answer+=held?rest.slice(0,-held):rest;
+            break;
+          }
+          if(closeIdx>=0&&(openIdx<0||closeIdx<openIdx)){
+            if(!seenOpenThink){
+              thought+=answer+rest.slice(0,closeIdx);
+              answer='';
+              rest=rest.slice(closeIdx+closeTag.length).replace(/^\r?\n+/,'');
+            }else{
+              answer+=rest.slice(0,closeIdx);
+              rest=rest.slice(closeIdx+closeTag.length);
+            }
+          }else{
+            answer+=rest.slice(0,openIdx);
+            rest=rest.slice(openIdx+openTag.length);
+            inside=true;
+            seenOpenThink=true;
+          }
+        }
       }
       if(!final&&answer.length>=240&&answer.length-lastLoopCheck>=40){
         lastLoopCheck=answer.length;
@@ -52,7 +88,7 @@ async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToo
     }
     function consume(line){
       if(loopBroken)return;
-      if(!line.startsWith('data:'))return;const value=line.slice(5).trim();if(!value||value==='[DONE]')return;
+      if(!line.startsWith('data:'))return;const value=line.slice(5).trim();if(!value)return;if(value==='[DONE]'){finished=true;return;}
       const chunk=JSON.parse(value);if(chunk.error)throw Error(chunk.error.message||'模型服务返回错误');
       const delta=chunk.choices?.[0]?.delta;if(!delta)return;
       if(Array.isArray(delta.tool_calls)){
@@ -91,14 +127,11 @@ async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToo
         while((newline=buffer.indexOf('\n'))>=0){
           consume(buffer.slice(0,newline).replace(/\r$/,''));
           buffer=buffer.slice(newline+1);
-          if(loopBroken)break;
+          if(loopBroken||finished)break;
         }
-        if(loopBroken){
-          try{await response.body?.cancel?.();}catch{}
-          break;
-        }
+        if(loopBroken||finished)break;
       }
-      if(!loopBroken){
+      if(!loopBroken&&!finished){
         buffer+=decoder.decode();
         if(buffer.trim())consume(buffer.trim());
       }
@@ -111,7 +144,9 @@ async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToo
   if(!content.trim()&&reasoning.trim()){
     onRecover?.();
     const effortOnly=local&&!('reasoning_budget_tokens' in options)&&options.reasoning_effort!==undefined;
-    const retry={...options,...(local?(effortOnly?{chat_template_kwargs:{...options.chat_template_kwargs,enable_thinking:false,reasoning_effort:'none'},reasoning_effort:'none'}:{chat_template_kwargs:{...options.chat_template_kwargs,enable_thinking:false},reasoning_budget_tokens:0}):{reasoning_effort:options.reasoning_effort?'low':undefined})};
+    const hasEffort=options.reasoning_effort!==undefined;
+    const offEffort=effortOnly?'none':'off';
+    const retry={...options,...(local?(effortOnly?{chat_template_kwargs:{...options.chat_template_kwargs,enable_thinking:false,reasoning_effort:'none'},reasoning_effort:'none'}:{chat_template_kwargs:{...options.chat_template_kwargs,enable_thinking:false,...(hasEffort?{reasoning_effort:offEffort}:{})},...(hasEffort?{reasoning_effort:offEffort}:{}),reasoning_budget_tokens:0}):{reasoning_effort:options.reasoning_effort?'low':undefined})};
     const recoverMsg=Array.isArray(options?.tools)&&options.tools.length?'请直接继续完成上一条请求（如需调用工具请立即发起真实工具调用，否则直接给出最终回答），不要重复思考过程。':'请直接给出上一条问题的最终回答，不输出思考过程。';
     await attempt({messages:[...messages,{role:'user',content:recoverMsg}],stream:true,...retry});
     toolCalls=toolCalls.filter(tc=>tc&&tc.function?.name);

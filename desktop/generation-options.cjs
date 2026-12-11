@@ -1,13 +1,13 @@
 function localReasoningBudget(config){const level=Number(config.reasoningLevel||0),maximum=Number(config.maxTokens||2048);return Math.max(0,Math.min([0,512,2048,8192][level]||0,Math.floor(maximum*.75)));}
 function usesEffortOnlyThinking(modelName=''){return /inkling|minimax/i.test(String(modelName||''));}
+function isQwen4Model(modelName=''){return /qwen[-_]?4/i.test(String(modelName||''));}
 function localNoThinkPayload(modelName=''){
   if(usesEffortOnlyThinking(modelName))return {chat_template_kwargs:{enable_thinking:false,reasoning_effort:'none'},reasoning_effort:'none'};
+  if(isQwen4Model(modelName))return {chat_template_kwargs:{enable_thinking:false,reasoning_effort:'off'},reasoning_effort:'off',reasoning_budget_tokens:0};
   return {chat_template_kwargs:{enable_thinking:false},reasoning_budget_tokens:0};
 }
-function defaultPresencePenalty(modelName='',hasTools=false){
-  const s=String(modelName||'');
-  if(/qwen[-_]?(?:3|4)/i.test(s))return hasTools?1.0:1.3;
-  return hasTools?0.4:0.5;
+function defaultPresencePenalty(){
+  return 0;
 }
 function generationOptions(config,providerId,modelName='',opts={}){
   const local=providerId==='local',level=Number(config.reasoningLevel||0),reasoning=!!config.reasoningProviders?.[providerId];
@@ -15,16 +15,22 @@ function generationOptions(config,providerId,modelName='',opts={}){
   if(local||!reasoning){result.temperature=Number(config.temperature??.7);result.top_p=Number(config.topP??.95);}
   if(local){
     result.min_p=Number(config.minP??.05);
-    result.repeat_penalty=Number(config.repeatPenalty??1.1);
+    result.repeat_penalty=Number(config.repeatPenalty??1.0);
     result.repeat_last_n=256;
-    result.presence_penalty=Number.isFinite(Number(config.presencePenalty))?Number(config.presencePenalty):(result.repeat_penalty>1.1?0:defaultPresencePenalty(modelName,!!opts?.hasTools));
+    result.presence_penalty=Number.isFinite(Number(config.presencePenalty))?Number(config.presencePenalty):defaultPresencePenalty(modelName,!!opts?.hasTools);
     const budget=localReasoningBudget(config);
     const effortOnly=usesEffortOnlyThinking(modelName);
+    const qwen4=isQwen4Model(modelName);
     const offEffort=effortOnly?'none':'off';
-    const effort=[offEffort,'low','medium','high'][level]||offEffort;
+    const effortLevels=qwen4?[offEffort,'low','high','xhigh']:[offEffort,'low','medium','high'];
+    const effort=effortLevels[level]||offEffort;
     result.chat_template_kwargs={enable_thinking:level>0,reasoning_effort:effort};
     result.reasoning_effort=effort;
     if(!effortOnly)result.reasoning_budget_tokens=budget;
+  }
+  else if(/^gemini-/i.test(modelName)){
+    // Omitting effort restores Gemini's default thinking, even when our UI says off.
+    result.reasoning_effort=level>0?['','low','medium','high'][level]:/^gemini-2\.5-/i.test(modelName)?'none':'low';
   }
   else if(reasoning&&level>0)result.reasoning_effort=['','low','medium','high'][level];
   return result;
@@ -80,4 +86,4 @@ function validatePreferences(value){
     }
   }
 }
-module.exports={generationOptions,localReasoningBudget,validatePreferences,defaultPresencePenalty,usesEffortOnlyThinking,localNoThinkPayload};
+module.exports={generationOptions,localReasoningBudget,validatePreferences,defaultPresencePenalty,usesEffortOnlyThinking,isQwen4Model,localNoThinkPayload};

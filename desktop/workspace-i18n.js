@@ -306,6 +306,16 @@ const EN_DICT={
   'LoRA 适配器':'LoRA Adapter',
   '导入 LoRA':'Import LoRA',
   '不使用 LoRA':'No LoRA',
+  '存在惩罚 · Presence Penalty':'Presence Penalty',
+  '默认 0，不再暗中注入；Qwen4 建议保持 0 防跨语种串词':'Defaults to 0 (no hidden injection); keep at 0 for Qwen4 to avoid cross-language bleed',
+  '控制向量（Control Vector）':'Control Vector',
+  '启用或停用当前模型的控制向量':'Enable or disable the control vector for this model',
+  '导入控制向量':'Import Control Vector',
+  '不使用控制向量':'No Control Vector',
+  '按模型自动记忆，切换模型时自动挂载对应控制向量与开关状态（目录：control_vectors/）。':'Saved per model and auto-mounted with its toggle state on model switch (folder: control_vectors/).',
+  '同名控制向量已存在':'A control vector with the same name already exists',
+  '请选择 control_vectors 目录中的 GGUF 格式控制向量文件':'Select a GGUF control vector file in control_vectors/',
+  '控制向量强度应在 -2.0–2.0 之间':'Control vector scale must be between -2.0 and 2.0',
   '上下文长度':'Context Length',
   '启用视觉外挂（按需加载 mmproj）':'Enable Vision Projector (mmproj on demand)',
   '关闭可省约 0.9 GB 内存，需看图时再开。':'Turn off to save ~0.9 GB RAM; enable when viewing images.',
@@ -499,6 +509,9 @@ const EN_DICT={
 };
 
 const DYNAMIC_PATTERNS=[
+  [/^控制向量文件不存在：(.+)$/, (_, n) => `Control vector file not found: ${n}`],
+  [/^服务商「(.+)」的 API Key 无法解密，请在设置中重新填写并保存$/, (_, n) => `Unable to decrypt API Key for provider "${n}". Please re-enter and save it in Settings.`],
+  [/^控制向量「(.+)」与当前底座「(.+)」不匹配，请更换同源控制向量或先取消挂载$/, (_, c, m) => `Control vector "${c}" does not match base model "${m}". Choose a compatible vector or unmount it first.`],
   [/^已清空\s*(\d+)\s*个会话、(\d+)\s*个附件$/,'Cleared $1 chats and $2 attachments'],
   [/^已将\s*(\d+)\s*条会话移入回收仓$/,'Moved $1 chats to Recycle Bin'],
   [/^移入回收仓（(\d+)\s*条）$/,'Move to Recycle Bin ($1)'],

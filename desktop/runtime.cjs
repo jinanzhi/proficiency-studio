@@ -31,6 +31,14 @@ function isLoraCompatible(modelName,loraName){
   if(m.moe&&l.moe&&m.moe!==l.moe)return false;
   return true;
 }
+function isControlVectorCompatible(modelName,cvecName){
+  if(!cvecName)return true;
+  const m=modelSignature(modelName),c=modelSignature(cvecName);
+  if(m.family&&c.family&&m.family!==c.family)return false;
+  if(m.size&&c.size&&m.size!==c.size)return false;
+  if(m.moe&&c.moe&&m.moe!==c.moe)return false;
+  return true;
+}
 
 const isRaonModel=name=>/^raon[-_ ]1[-_ ]mini(?:[-_ .]|$)/i.test(String(name||''));
 const isSplitNonFirstShard=name=>/-(?!00001)\d{5}-of-\d{5}\.gguf$/i.test(String(name||''));
@@ -41,9 +49,11 @@ class Runtime extends EventEmitter {
     super(); this.root=root; this.child=null; this.log=''; this.jobs=new Map();
     this.configFile=path.join(root,'data','runtime.json');
     this.lorasDir=path.join(root,'loras');
+    this.controlVectorsDir=path.join(root,'control_vectors');
     fs.mkdirSync(path.dirname(this.configFile),{recursive:true});
     fs.mkdirSync(this.lorasDir,{recursive:true});
-    const fallback={model:'Qwen3-0.6B-Q8_0.gguf',context:16384,gpuLayers:99,gpuPercent:100,port:1234,autoStart:false,visionEnabled:false,lora:'',loraAdapters:{},loraScale:1,loraScales:{},mtpEnabled:false,mtpModels:{},mtpDraftMaxModels:{},mtpDraftMax:1,softAcceptGamma:0.35,ubatchSize:512};
+    fs.mkdirSync(this.controlVectorsDir,{recursive:true});
+    const fallback={model:'Qwen3-0.6B-Q8_0.gguf',context:16384,gpuLayers:99,gpuPercent:100,port:1234,autoStart:false,visionEnabled:false,lora:'',loraAdapters:{},loraScale:1,loraScales:{},controlVector:'',controlVectorEnabled:false,controlVectorScale:1,controlVectors:{},controlVectorScales:{},controlVectorEnabledModels:{},mtpEnabled:false,mtpModels:{},mtpDraftMaxModels:{},mtpDraftMax:1,softAcceptGamma:0.35,ubatchSize:512};
     let parsed=null;
     if(fs.existsSync(this.configFile)){
       const raw=fs.readFileSync(this.configFile,'utf8');
@@ -70,7 +80,7 @@ class Runtime extends EventEmitter {
   }
   save(value) {
     const modelChanged=value.model!==undefined&&value.model!==this.config.model;
-    const next={...this.config,...value,loraAdapters:{...(this.config.loraAdapters||{}),...(value.loraAdapters||{})},loraScales:{...(this.config.loraScales||{}),...(value.loraScales||{})},mtpDraftMaxModels:{...(this.config.mtpDraftMaxModels||{}),...(value.mtpDraftMaxModels||{})}};
+    const next={...this.config,...value,loraAdapters:{...(this.config.loraAdapters||{}),...(value.loraAdapters||{})},loraScales:{...(this.config.loraScales||{}),...(value.loraScales||{})},controlVectors:{...(this.config.controlVectors||{}),...(value.controlVectors||{})},controlVectorScales:{...(this.config.controlVectorScales||{}),...(value.controlVectorScales||{})},controlVectorEnabledModels:{...(this.config.controlVectorEnabledModels||{}),...(value.controlVectorEnabledModels||{})},mtpDraftMaxModels:{...(this.config.mtpDraftMaxModels||{}),...(value.mtpDraftMaxModels||{})}};
     if(!Number.isInteger(+next.port)||+next.port<1024||+next.port>65535)throw Error('端口应在 1024–65535 之间');
     if(!Number.isInteger(+next.context)||+next.context<512||+next.context>262144)throw Error('上下文应在 512–262144 之间');
     if(next.gpuPercent!==undefined){const pct=Number(next.gpuPercent);if(!Number.isFinite(pct)||pct<0||pct>100)throw Error('GPU 加速比例应在 0–100% 之间');next.gpuPercent=Math.round(pct);}
@@ -100,6 +110,29 @@ class Runtime extends EventEmitter {
     if(!Number.isFinite(rawScale)||rawScale<0.1||rawScale>1.5)throw Error('LoRA 权重应在 0.1–1.5 之间');
     next.loraScale=Math.round(rawScale*100)/100;
     if(value.loraScale!==undefined||modelChanged)next.loraScales[next.model]=next.loraScale;
+    if(modelChanged&&value.controlVector===undefined){
+      const rememberedCvec=next.controlVectors?.[next.model];
+      if(rememberedCvec!==undefined)next.controlVector=rememberedCvec&&fs.existsSync(path.join(this.controlVectorsDir,rememberedCvec))&&isControlVectorCompatible(next.model,rememberedCvec)?rememberedCvec:'';
+      else if(next.controlVector&&!isControlVectorCompatible(next.model,next.controlVector))next.controlVector='';
+    }
+    if(next.controlVector){
+      if(path.basename(next.controlVector)!==next.controlVector||!next.controlVector.endsWith('.gguf'))throw Error('请选择 control_vectors 目录中的 GGUF 格式控制向量文件');
+      if(!fs.existsSync(path.join(this.controlVectorsDir,next.controlVector)))throw Error('控制向量文件不存在：'+next.controlVector);
+      if(!isControlVectorCompatible(next.model,next.controlVector))throw Error(`控制向量「${next.controlVector}」与当前底座「${next.model}」不匹配，请更换同源控制向量或先取消挂载`);
+    }else next.controlVector='';
+    if(value.controlVector!==undefined||modelChanged)next.controlVectors[next.model]=next.controlVector;
+    if(modelChanged&&value.controlVectorScale===undefined&&next.controlVectorScales[next.model]!==undefined)next.controlVectorScale=next.controlVectorScales[next.model];
+    const rawCvecScale=next.controlVectorScale===undefined?1:Number(next.controlVectorScale);
+    if(!Number.isFinite(rawCvecScale)||rawCvecScale<-2||rawCvecScale>2)throw Error('控制向量强度应在 -2.0–2.0 之间');
+    next.controlVectorScale=Math.round(rawCvecScale*100)/100;
+    if(value.controlVectorScale!==undefined||modelChanged)next.controlVectorScales[next.model]=next.controlVectorScale;
+    if(modelChanged&&value.controlVectorEnabled===undefined){
+      next.controlVectorEnabled=next.controlVectorEnabledModels[next.model]!==undefined?!!next.controlVectorEnabledModels[next.model]:false;
+    }else{
+      next.controlVectorEnabled=!!next.controlVectorEnabled;
+    }
+    if(!next.controlVector)next.controlVectorEnabled=false;
+    if(value.controlVectorEnabled!==undefined||value.controlVector!==undefined||modelChanged)next.controlVectorEnabledModels[next.model]=next.controlVectorEnabled;
     next.visionEnabled=!!next.visionEnabled;
     next.mtpEnabled=!!next.mtpEnabled;
     if(!Number.isFinite(next.softAcceptGamma)||next.softAcceptGamma<0||next.softAcceptGamma>0.50)throw Error('软接受 gamma 应在 0–0.50 之间');
@@ -140,9 +173,13 @@ class Runtime extends EventEmitter {
     if(!fs.existsSync(this.lorasDir))return [];
     return fs.readdirSync(this.lorasDir).filter(n=>n.endsWith('.gguf')).map(name=>({name,size:fs.statSync(path.join(this.lorasDir,name)).size,compatible:isLoraCompatible(this.config.model,name)}));
   }
+  controlVectors() {
+    if(!fs.existsSync(this.controlVectorsDir))return [];
+    return fs.readdirSync(this.controlVectorsDir).filter(n=>n.endsWith('.gguf')).map(name=>({name,size:fs.statSync(path.join(this.controlVectorsDir,name)).size,compatible:isControlVectorCompatible(this.config.model,name)}));
+  }
   async status() {
     let online=false;try {const r=await fetch(`http://127.0.0.1:${this.config.port}/health`,{signal:AbortSignal.timeout(1000)});online=r.ok;}catch{}
-    const models=this.models();const allLoras=this.loras();const modelLoraMap=Object.fromEntries(models.map(m=>[m.name,allLoras.map(l=>({...l,compatible:isLoraCompatible(m.name,l.name)}))]));return {config:{...this.config,mmproj:this.resolveVisionProjector(),visionProjectors:Object.fromEntries(models.map(m=>[m.name,this.resolveVisionProjector(m.name)]).filter(([,p])=>p))},models,visionModels:this.visionModels(),loras:allLoras,modelLoraMap,mtp:this.mtpCapability(this.config.model),modelMtpMap:Object.fromEntries(models.map(m=>[m.name,this.mtpCapability(m.name)])),online,owned:!!this.child,log:this.log.slice(-14000),jobs:[...this.jobs.values()].map(({controller,...job})=>job)};
+    const models=this.models();const allLoras=this.loras();const modelLoraMap=Object.fromEntries(models.map(m=>[m.name,allLoras.map(l=>({...l,compatible:isLoraCompatible(m.name,l.name)}))]));const allCvecs=this.controlVectors();const modelControlVectorMap=Object.fromEntries(models.map(m=>[m.name,allCvecs.map(c=>({...c,compatible:isControlVectorCompatible(m.name,c.name)}))]));return {config:{...this.config,mmproj:this.resolveVisionProjector(),visionProjectors:Object.fromEntries(models.map(m=>[m.name,this.resolveVisionProjector(m.name)]).filter(([,p])=>p))},models,visionModels:this.visionModels(),loras:allLoras,modelLoraMap,controlVectors:allCvecs,modelControlVectorMap,mtp:this.mtpCapability(this.config.model),modelMtpMap:Object.fromEntries(models.map(m=>[m.name,this.mtpCapability(m.name)])),online,owned:!!this.child,log:this.log.slice(-14000),jobs:[...this.jobs.values()].map(({controller,...job})=>job)};
   }
   hasNativeMtp(modelName){
     const keyName=String(modelName||'');
@@ -276,7 +313,7 @@ class Runtime extends EventEmitter {
     }
     return '';
   }
-  buildServerArgs(model,projector='',loraFile=''){
+  buildServerArgs(model,projector='',loraFile='',cvecFile=''){
     const cap=this.mtpCapability(this.config.model);
     const specArgs=[];
     if(this.config.mtpEnabled&&cap.supported&&!(projector&&cap.mode==='native')){
@@ -288,7 +325,7 @@ class Runtime extends EventEmitter {
       const draftMax=this.config.mtpDraftMax||cap.defaultDraftMax||1;
       specArgs.push('--spec-type',cap.specType||'draft-mtp','--spec-draft-n-max',String(draftMax));
     }
-    return ['-m',model,'--host','127.0.0.1','--port',String(this.config.port),'--parallel','1','--cont-batching','-c',String(this.config.context||16384),'-ngl',String(this.config.gpuLayers??99),...(this.hasLazyEmbeddingTable(this.config.model)?['--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU']:[]),'-b',String(Math.max(2048,(Number(this.config.ubatchSize)||512)*2)),'-ub',String(this.config.ubatchSize||512),'--cache-reuse','256','--cache-type-k','q8_0','--cache-type-v','q8_0','--flash-attn',isRaonModel(this.config.model)?'on':'auto',...specArgs,'--min-p','0.05',...(projector?['--mmproj',path.join(this.root,'models',projector)]:[]),...(loraFile?(Math.abs((Number(this.config.loraScale)||1)-1)>0.001?['--lora-scaled',loraFile,String(Number(this.config.loraScale)||1)]:['--lora',loraFile]):[]),'--no-warmup','--alias','local-qwen3','--jinja','--reasoning-format','auto','--reasoning','auto','--reasoning-budget','-1','--no-reasoning-preserve'];
+    return ['-m',model,'--host','127.0.0.1','--port',String(this.config.port),'--parallel','1','--cont-batching','-c',String(this.config.context||16384),'-ngl',String(this.config.gpuLayers??99),...(this.hasLazyEmbeddingTable(this.config.model)?['--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU']:[]),'-b',String(Math.max(2048,(Number(this.config.ubatchSize)||512)*2)),'-ub',String(this.config.ubatchSize||512),'--cache-reuse','256','--cache-type-k','q8_0','--cache-type-v','q8_0','--flash-attn',isRaonModel(this.config.model)?'on':'auto',...specArgs,'--min-p','0.05',...(projector?['--mmproj',path.join(this.root,'models',projector)]:[]),...(loraFile?(Math.abs((Number(this.config.loraScale)||1)-1)>0.001?['--lora-scaled',loraFile,String(Number(this.config.loraScale)||1)]:['--lora',loraFile]):[]),...(this.config.controlVectorEnabled&&cvecFile?(Math.abs((Number(this.config.controlVectorScale??1))-1)>0.001?['--control-vector-scaled',cvecFile,String(Number(this.config.controlVectorScale??1))]:['--control-vector',cvecFile]):[]),'--no-warmup','--alias','local-qwen3','--jinja','--reasoning-format','auto','--reasoning','auto','--reasoning-budget','-1','--no-reasoning-preserve'];
   }
   buildServerEnv(){
     return {
@@ -318,8 +355,10 @@ class Runtime extends EventEmitter {
     if(visionNotice)this.log=visionNotice+'\n';
     const loraFile=this.config.lora?path.join(this.lorasDir,this.config.lora):'';
     if(loraFile&&!fs.existsSync(loraFile))throw Error('LoRA 文件不存在：'+this.config.lora);
+    const cvecFile=(this.config.controlVectorEnabled&&this.config.controlVector)?path.join(this.controlVectorsDir,this.config.controlVector):'';
+    if(cvecFile&&!fs.existsSync(cvecFile))throw Error('控制向量文件不存在：'+this.config.controlVector);
     const llamaBin=this.resolveServerBinary();
-    const child=spawn(llamaBin,this.buildServerArgs(model,projector,loraFile),{windowsHide:true,cwd:this.root,env:this.buildServerEnv()});
+    const child=spawn(llamaBin,this.buildServerArgs(model,projector,loraFile,cvecFile),{windowsHide:true,cwd:this.root,env:this.buildServerEnv()});
     this.child=child;
     const log=data=>{this.log=(this.log+data.toString()).slice(-24000);};
     child.stdout.on('data',log);child.stderr.on('data',log);
@@ -397,7 +436,8 @@ class Runtime extends EventEmitter {
     return {id};
   }
   async transfer(url,target,job) {
-    const r=await fetch(url,{signal:job.controller.signal});if(!r.ok)throw Error(`下载失败：HTTP ${r.status}`);
+    let netFetch=null;try{const el=require('electron');if(el&&el.net&&typeof el.net.fetch==='function')netFetch=el.net.fetch.bind(el.net);}catch{}
+    const r=await (netFetch?netFetch(url,{signal:job.controller.signal}):fetch(url,{signal:job.controller.signal}));if(!r.ok)throw Error(`下载失败：HTTP ${r.status}`);
     job.total=Number(r.headers.get('content-length')||0);
     const output=fs.createWriteStream(target+'.part');
     try {
@@ -410,4 +450,4 @@ class Runtime extends EventEmitter {
   }
   dispose(){for(const job of this.jobs.values())if(job.status==='downloading')job.controller.abort();const child=this.child;this.child=null;if(child){const pid=child.pid;try{child.kill();}catch{}if(process.platform==='win32'&&pid){try{spawn('taskkill',['/PID',String(pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});}catch{}}}}
 }
-module.exports={Runtime,modelSignature,isLoraCompatible,isSplitNonFirstShard,isVisionProjectorFile};
+module.exports={Runtime,modelSignature,isLoraCompatible,isControlVectorCompatible,isSplitNonFirstShard,isVisionProjectorFile};

@@ -1,5 +1,12 @@
 const {test}=require('node:test');const assert=require('node:assert/strict');
 const {generationOptions,localReasoningBudget,validatePreferences,localNoThinkPayload}=require('./generation-options.cjs');
+
+test('Gemini off sends an explicit compatible thinking effort instead of server defaults',()=>{
+  assert.equal(generationOptions({reasoningLevel:0},'cloud','gemini-flash-latest').reasoning_effort,'low');
+  assert.equal(generationOptions({reasoningLevel:0},'cloud','gemini-2.5-flash').reasoning_effort,'none');
+  assert.equal(generationOptions({reasoningLevel:3},'cloud','gemini-flash-latest').reasoning_effort,'high');
+  assert.equal(generationOptions({reasoningLevel:0},'cloud','other-model').reasoning_effort,undefined);
+});
 test('云端只对明确启用思考支持的服务发送正确的推理档位',()=>{
   const p={reasoningLevel:3,reasoningProviders:{reasoner:true},temperature:.55,maxTokens:4096};
   assert.deepEqual(generationOptions(p,'reasoner'),{max_tokens:4096,reasoning_effort:'high'});
@@ -43,28 +50,28 @@ test('Inkling / MiniMax 模型关闭思考时使用 none 且不传 reasoning_bud
   assert.equal(qwen.reasoning_effort,'off');
   assert.equal(qwen.reasoning_budget_tokens,0);
 });
-test('本地模型自动注入 presence_penalty 与 repeat_last_n 防长循环复读',()=>{
-  const qwen=generationOptions({reasoningLevel:0},'local','Qwen4-35B-A3B-SMX3_XL.gguf');
-  assert.equal(qwen.presence_penalty,1.3);
+test('不再暗中强塞 presence_penalty 或 repeat_penalty，尊重用户设置且默认 0 / 1.0',()=>{
+  const qwen=generationOptions({reasoningLevel:0},'local','Qwen4-35B-A3B-Unbound-RCO-IQ3_S-00001-of-00002.gguf');
+  assert.equal(qwen.presence_penalty,0);
+  assert.equal(qwen.repeat_penalty,1.0);
   assert.equal(qwen.repeat_last_n,256);
+  const withTools=generationOptions({reasoningLevel:0},'local','Qwen4-35B-A3B.gguf',{hasTools:true});
+  assert.equal(withTools.presence_penalty,0);
   const gemma=generationOptions({reasoningLevel:0},'local','Gemma4-26B-QAT.gguf');
-  assert.equal(gemma.presence_penalty,0.5);
-  const custom=generationOptions({reasoningLevel:0,presencePenalty:1.5},'local','Gemma4-26B-QAT.gguf');
-  assert.equal(custom.presence_penalty,1.5);
+  assert.equal(gemma.presence_penalty,0);
+  const custom=generationOptions({reasoningLevel:0,repeatPenalty:1.15,presencePenalty:0.8},'local','Gemma4-26B-QAT.gguf');
+  assert.equal(custom.repeat_penalty,1.15);
+  assert.equal(custom.presence_penalty,0.8);
   assert.doesNotThrow(()=>validatePreferences({presencePenalty:1.2}));
   assert.throws(()=>validatePreferences({presencePenalty:2.5}));
 });
-test('携带工具调用时适当收敛 presence_penalty，兼顾防复读与 JSON 参数稳定',()=>{
-  const withTools=generationOptions({reasoningLevel:0},'local','Qwen4-35B-A3B.gguf',{hasTools:true});
-  assert.equal(withTools.presence_penalty,1.0);
-  const noTools=generationOptions({reasoningLevel:0},'local','Qwen4-35B-A3B.gguf',{hasTools:false});
-  assert.equal(noTools.presence_penalty,1.3);
-});
-
-test('用户主动拉高 repeatPenalty(>1.1) 时不再后台暗中叠加默认 presence_penalty',()=>{
-  const highRp=generationOptions({reasoningLevel:0,repeatPenalty:1.2},'local','Qwen4-35B-A3B.gguf');
-  assert.equal(highRp.repeat_penalty,1.2);
-  assert.equal(highRp.presence_penalty,0);
-  const explicitBoth=generationOptions({reasoningLevel:0,repeatPenalty:1.2,presencePenalty:0.8},'local','Qwen4-35B-A3B.gguf');
-  assert.equal(explicitBoth.presence_penalty,0.8);
+test('Qwen4 思考档位映射为模板支持的 off / low / high / xhigh，不发送非法 medium',()=>{
+  const levels=[0,1,2,3].map(reasoningLevel=>generationOptions({reasoningLevel},'local','Qwen4-35B-A3B-Unbound.gguf').reasoning_effort);
+  assert.deepEqual(levels,['off','low','high','xhigh']);
+  const noThinkQ4=localNoThinkPayload('Qwen4-35B-A3B-Unbound.gguf');
+  assert.equal(noThinkQ4.reasoning_effort,'off');
+  assert.equal(noThinkQ4.chat_template_kwargs.reasoning_effort,'off');
+  assert.equal(noThinkQ4.chat_template_kwargs.enable_thinking,false);
+  const gemmaMed=generationOptions({reasoningLevel:2},'local','Gemma4-26B-QAT.gguf');
+  assert.equal(gemmaMed.reasoning_effort,'medium');
 });
