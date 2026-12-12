@@ -40,6 +40,26 @@ function isControlVectorCompatible(modelName,cvecName){
   return true;
 }
 
+const kvModes = ['auto','q8_0','k8v4','q4_0'];
+function kvSettings({kvCacheMode,flashAttention}) {
+  return {
+    kvCacheMode:kvModes.includes(kvCacheMode)?kvCacheMode:'auto',
+    flashAttention:![false,'off',0].includes(flashAttention)
+  };
+}
+
+function kvLaunchArgs(model,ctxSize,config) {
+  const {kvCacheMode,flashAttention}=kvSettings(config);
+  if(!flashAttention)return ['--flash-attn','off'];
+  let mode=kvCacheMode;
+  if(mode==='auto'){
+    const qwen4=modelSignature(path.basename(model)).family==='qwen4';
+    mode=ctxSize<=32768?'q8_0':qwen4?'q4_0':'k8v4';
+  }
+  return ['--flash-attn','on','--cache-type-k',mode==='q4_0'?'q4_0':'q8_0',
+    '--cache-type-v',mode==='q8_0'?'q8_0':'q4_0'];
+}
+
 const isRaonModel=name=>/^raon[-_ ]1[-_ ]mini(?:[-_ .]|$)/i.test(String(name||''));
 const isSplitNonFirstShard=name=>/-(?!00001)\d{5}-of-\d{5}\.gguf$/i.test(String(name||''));
 const isVisionProjectorFile=name=>/(?:^|[-_.])mmproj(?:[-_.]|$)/i.test(String(name||''));
@@ -63,6 +83,7 @@ class Runtime extends EventEmitter {
     // Old NHT presets were created for a different vector operation. Keep the
     // selected file and strength, but require an explicit opt-in on this engine.
     const cfg=this.config;
+    Object.assign(cfg,kvSettings(cfg));
     for(const [model,file] of Object.entries(cfg.controlVectors||{})){
       if(cfg.controlVectorModes?.[model]==='project'||!/qwen4-35b-a3b-cvec-nht\.gguf$/i.test(file)||cfg.nhtConfirmed?.[model]||Math.abs(cfg.controlVectorScales?.[model]??1)<0.5)continue;
       cfg.controlVectorEnabledModels[model]=false;
@@ -85,6 +106,11 @@ class Runtime extends EventEmitter {
     const target=family(model), source=family(candidate);
     if((target&&source&&target!==source)||(!mapped&&!(target&&source===target&&candidate.toLowerCase().includes(model.replace(/\.gguf$/i,'').toLowerCase()))))return '';
     return fs.existsSync(path.join(this.root,'models',candidate))?candidate:'';
+  }
+  saveKvSettings({kvCacheMode,flashAttention}) {
+    if(!kvModes.includes(kvCacheMode)||typeof flashAttention!=='boolean')throw Error('Invalid KV cache settings');
+    this.persistConfig({...this.config,kvCacheMode,flashAttention});
+    return {kvCacheMode,flashAttention};
   }
   save(value) {
     const modelChanged=value.model!==undefined&&value.model!==this.config.model;
@@ -173,6 +199,10 @@ class Runtime extends EventEmitter {
     }else if(modelChanged&&mtpCap.supported){
       next.mtpDraftMax=next.mtpDraftMaxModels[next.model]||mtpCap.defaultDraftMax||1;
     }
+    Object.assign(next,kvSettings(next));
+    return this.persistConfig(next);
+  }
+  persistConfig(next) {
     fs.writeFileSync(this.configFile,JSON.stringify(next,null,2));this.config=next;this.inventory=null;return next;
   }
   models() {
@@ -203,7 +233,7 @@ class Runtime extends EventEmitter {
     if(!this.inventory||now-this.inventory.time>2000){
       this.inventory={time:now,data:this.scanInventory()};
     }
-    return {...this.inventory.data,online,owned:!!this.child,log:this.log.slice(-14000),jobs:[...this.jobs.values()].map(({controller,...job})=>job)};
+    return {...this.inventory.data,online,owned:!!this.child,log:(this.kvNotice?this.kvNotice+'\n':'')+this.log.slice(-14000),jobs:[...this.jobs.values()].map(({controller,...job})=>job)};
   }
   scanInventory(){
     const models=this.models();const allLoras=this.loras();const modelLoraMap=Object.fromEntries(models.map(m=>[m.name,allLoras.map(l=>({...l,compatible:isLoraCompatible(m.name,l.name)}))]));const allCvecs=this.controlVectors();const modelControlVectorMap=Object.fromEntries(models.map(m=>[m.name,allCvecs.map(c=>({...c,compatible:isControlVectorCompatible(m.name,c.name)}))]));return {config:{...this.config,mmproj:this.resolveVisionProjector(),visionProjectors:Object.fromEntries(models.map(m=>[m.name,this.resolveVisionProjector(m.name)]).filter(([,p])=>p))},models,visionModels:this.visionModels(),loras:allLoras,modelLoraMap,controlVectors:allCvecs,modelControlVectorMap,mtp:this.mtpCapability(this.config.model),modelMtpMap:Object.fromEntries(models.map(m=>[m.name,this.mtpCapability(m.name)]))};
@@ -355,7 +385,8 @@ class Runtime extends EventEmitter {
     const project=this.config.controlVectorEnabled&&cvecFile&&this.config.controlVectorMode==='project';
     const projectionArgs=project?['--cvec-mode','project']:[];
     if(project&&/qwen4-35b-a3b-cvec-nht\.gguf$/i.test(cvecFile))projectionArgs.push('--control-vector-layer-range','1','39');
-    return ['-m',model,...projectionArgs,'--host','127.0.0.1','--port',String(this.config.port),'--parallel','1','--cont-batching','-c',String(this.config.context||16384),'-ngl',String(this.config.gpuLayers??99),...(this.hasLazyEmbeddingTable(this.config.model)?['--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU']:[]),'-b',String(Math.max(2048,(Number(this.config.ubatchSize)||512)*2)),'-ub',String(this.config.ubatchSize||512),'--cache-reuse','256','--cache-type-k','q8_0','--cache-type-v','q8_0','--flash-attn',isRaonModel(this.config.model)?'on':'auto',...specArgs,'--min-p','0.05',...(projector?['--mmproj',path.join(this.root,'models',projector)]:[]),...(loraFile?(Math.abs((Number(this.config.loraScale)||1)-1)>0.001?['--lora-scaled',loraFile,String(Number(this.config.loraScale)||1)]:['--lora',loraFile]):[]),...(this.config.controlVectorEnabled&&cvecFile?(Math.abs((Number(this.config.controlVectorScale??1))-1)>0.001?['--control-vector-scaled',cvecFile,String(Number(this.config.controlVectorScale??1))]:['--control-vector',cvecFile]):[]),'--no-warmup','--alias','local-qwen3','--jinja','--reasoning-format','auto','--reasoning','auto','--reasoning-budget','-1','--no-reasoning-preserve'];
+    const ctxSize=Number(this.config.context)||16384;
+    return ['-m',model,...projectionArgs,'--host','127.0.0.1','--port',String(this.config.port),'--parallel','1','--cont-batching','-c',String(ctxSize),'-ngl',String(this.config.gpuLayers??99),...(this.hasLazyEmbeddingTable(this.config.model)?['--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU']:[]),'-b',String(Math.max(2048,(Number(this.config.ubatchSize)||512)*2)),'-ub',String(this.config.ubatchSize||512),'--cache-reuse','256',...kvLaunchArgs(model,ctxSize,this.config),...specArgs,'--min-p','0.05',...(projector?['--mmproj',path.join(this.root,'models',projector)]:[]),...(loraFile?(Math.abs((Number(this.config.loraScale)||1)-1)>0.001?['--lora-scaled',loraFile,String(Number(this.config.loraScale)||1)]:['--lora',loraFile]):[]),...(this.config.controlVectorEnabled&&cvecFile?(Math.abs((Number(this.config.controlVectorScale??1))-1)>0.001?['--control-vector-scaled',cvecFile,String(Number(this.config.controlVectorScale??1))]:['--control-vector',cvecFile]):[]),'--no-warmup','--alias','local-qwen3','--jinja','--reasoning-format','auto','--reasoning','auto','--reasoning-budget','-1','--no-reasoning-preserve'];
   }
   buildServerEnv(){
     return {
@@ -412,6 +443,10 @@ class Runtime extends EventEmitter {
     if(cvecFile&&!fs.existsSync(cvecFile))throw Error('控制向量文件不存在：'+this.config.controlVector);
     const llamaBin=this.resolveServerBinary();
     const argv=await this.launchArgs(llamaBin,this.buildServerArgs(model,projector,loraFile,cvecFile));
+    const arg=flag=>argv[argv.indexOf(flag)+1];
+    this.kvNotice=arg('--flash-attn')==='off'
+      ? 'Flash Attention 已关闭，跳过 KV 量化，使用引擎默认缓存格式。'
+      : 'KV Cache K='+arg('--cache-type-k')+' V='+arg('--cache-type-v')+' ctx='+arg('-c');
     const child=spawn(llamaBin,argv,{windowsHide:true,cwd:this.root,env:this.buildServerEnv()});
     this.child=child;
     const log=data=>{this.log=(this.log+data.toString()).slice(-24000);};

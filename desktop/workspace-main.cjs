@@ -577,6 +577,7 @@ function setupWorkspace(root,runtime){
       else if(action==='provider.delete')data=store.providerDelete(value);
       else if(action==='provider.models'){const p=value.id?{...endpoint(value.id),...value,key:value.key||endpoint(value.id).key}:value;if(!p.base)throw Error('请输入服务地址');const r=await apiFetch(p.base.replace(/\/$/,'')+'/models',{headers:p.key?{authorization:'Bearer '+p.key}:{},signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('读取模型失败：HTTP '+r.status);data=(await r.json()).data?.map(m=>m.id)||[];}
       else if(action==='runtime.status')data=await runtime.status();
+      else if(action==='runtime.kvSettings')data=runtime.saveKvSettings(value);
       else if(action==='runtime.apply'){if(localJobs.size||imageOwner!==null||refining)throw Error('请先停止正在生成的回复');
         localJobs.set('apply',true);
         try{runtime.save(value);await runtime.stop();data=await runtime.start();}

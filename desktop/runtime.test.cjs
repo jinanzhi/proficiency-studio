@@ -5,6 +5,60 @@ const os=require('node:os');
 const path=require('node:path');
 const {Runtime}=require('./runtime.cjs');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
+test('KV cache auto uses the launch model and context limit, manual modes take priority',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'kv-args-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root);
+  const q='Huihui-Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf';
+  const other='Gemma4-26B.gguf';
+  for(const [name,context,kvCacheMode,k,v] of [
+    [q,32768,'auto','q8_0','q8_0'],[other,8192,'auto','q8_0','q8_0'],
+    [q,32769,'auto','q4_0','q4_0'],['QWEN-4-35B.gguf',131072,'auto','q4_0','q4_0'],
+    [other,65536,'auto','q8_0','q4_0'],['Qwen3.5.gguf',32769,'auto','q8_0','q4_0'],
+    [q,65536,'q8_0','q8_0','q8_0'],[q,1024,'k8v4','q8_0','q4_0'],
+    [other,1024,'q4_0','q4_0','q4_0']
+  ]){
+    Object.assign(r.config,{context,kvCacheMode});
+    const args=r.buildServerArgs(path.join(root,'Qwen4',name));
+    for(const [flag,expected] of Object.entries({'-c':String(context),'--flash-attn':'on','--cache-type-k':k,'--cache-type-v':v})){
+      assert.equal(args.filter(a=>a===flag).length,1);
+      assert.equal(args[args.indexOf(flag)+1],expected,name+' '+kvCacheMode+' '+flag);
+    }
+  }
+});
+test('KV settings persist independently without touching a live server or changing its launch args',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'kv-persist-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root);
+  fs.writeFileSync(r.configFile,JSON.stringify({context:65536,port:4321}));
+  const active=new Runtime(root);
+  assert.equal(active.config.kvCacheMode,'auto');
+  assert.equal(active.config.flashAttention,true);
+  const child={kill:()=>assert.fail('unexpected stop')};
+  active.child=child;
+  active.start=active.stop=()=>assert.fail('unexpected restart');
+  const args=active.buildServerArgs('Qwen4.gguf');
+  for(const kvCacheMode of ['q4_0','q8_0','k8v4','auto']){
+    active.saveKvSettings({kvCacheMode,flashAttention:false,port:9999});
+    assert.equal(active.child,child);
+    const next=new Runtime(root);
+    assert.equal(next.config.port,4321);
+    assert.equal(next.config.context,65536);
+    assert.equal(next.config.kvCacheMode,kvCacheMode);
+    const argv=next.buildServerArgs('Qwen4.gguf');
+    assert.equal(argv[argv.indexOf('--flash-attn')+1],'off');
+    assert.ok(!argv.some(a=>a.startsWith('--cache-type-')));
+  }
+  assert.equal(args[args.indexOf('--cache-type-k')+1],'q4_0');
+  assert.throws(()=>active.saveKvSettings({kvCacheMode:'bad',flashAttention:true}));
+  fs.writeFileSync(r.configFile,JSON.stringify({kvCacheMode:'bad',flashAttention:'off'}));
+  const legacy=new Runtime(root);
+  assert.equal(legacy.config.kvCacheMode,'auto');
+  assert.equal(legacy.config.flashAttention,false);
+  legacy.save({kvCacheMode:'k8v4',flashAttention:true});
+  legacy.save({context:32768});
+  assert.equal(new Runtime(root).config.kvCacheMode,'k8v4');
+});
 test('只有完整且具有 GGUF 文件头的下载会进入模型库',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'proficiency-download-'));fs.mkdirSync(path.join(root,'models'));
   const runtime=new Runtime(root);const original=global.fetch;

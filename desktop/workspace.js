@@ -442,6 +442,12 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         <div class="field"><label for="runtimeModel">${esc(t('模型'))}</label><select id="runtimeModel">${s.models.map(m=>`<option value="${esc(m.name)}" ${m.name===s.config.model?'selected':''}>${esc(m.name.replace(/-00001-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,''))}</option>`).join('')}</select></div>
         <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><label for="runtimeLora" style="margin:0">${esc(t('LoRA 适配器'))}</label><button id="importLoraInline" type="button" style="padding:3px 10px;font-size:12px">${esc(t('导入 LoRA'))}</button></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><select id="runtimeLora" style="flex:1"><option value="">${esc(t('不使用 LoRA'))}</option></select><select id="runtimeLoraScale" title="${esc(tr('LoRA 权重系数（--lora-scaled）','LoRA scale factor (--lora-scaled)'))}" style="width:116px">${[0.4,0.5,0.6,0.7,0.8,0.9,1.0,1.2].map(v=>`<option value="${v}" ${Math.abs((s.config.loraScale??1)-v)<0.01?'selected':''}>${esc(tr('权重 '+v.toFixed(1),'Weight '+v.toFixed(1)))}</option>`).join('')}</select></div></div>
         <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><label for="runtimeControlVector" style="margin:0">${esc(t('控制向量（Control Vector）'))}</label><div style="display:flex;align-items:center;gap:8px"><label class="toggle" title="${esc(t('启用或停用当前模型的控制向量'))}"><input id="controlVectorEnabled" type="checkbox" ${s.config.controlVectorEnabled?'checked':''}><span></span></label><button id="importControlVectorInline" type="button" style="padding:3px 10px;font-size:12px">${esc(t('导入控制向量'))}</button></div></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><select id="runtimeControlVector" style="flex:1"><option value="">${esc(t('不使用控制向量'))}</option></select><select id="runtimeControlVectorMode" aria-label="Control vector mode" style="width:130px"><option value="add">${esc(tr('加法','Add'))}</option><option value="project">${esc(tr('正交投影','Projection'))}</option></select><select id="runtimeControlVectorScale" title="${esc(tr('控制向量强度（--control-vector-scaled）','Control vector scale (--control-vector-scaled)'))}" style="width:116px">${[...new Set([-2,-1.5,-1,-0.5,-0.25,-0.1,0,0.1,0.25,0.5,0.75,1,1.25,1.5,1.75,2,s.config.controlVectorScale??1,...Object.values(s.config.controlVectorScales||{})])].sort((a,b)=>a-b).map(v=>`<option value="${v}" ${Math.abs((s.config.controlVectorScale??1)-v)<0.01?'selected':''}>${esc(tr('强度 '+v.toFixed(2).replace(/\.?0+$/,''),'Scale '+v.toFixed(2).replace(/\.?0+$/,'')))}</option>`).join('')}</select></div><div class="settings-muted" style="margin-top:4px">${esc(t('按模型自动记忆，切换模型时自动挂载对应控制向量与开关状态（目录：control_vectors/）。'))} ${esc(tr('加法支持正负强度。正交投影按层移除指定方向，0 保留原样，1 完全投影。NHT 原配投影 1，层 1–39。','Add supports signed scales. Projection removes the selected direction per layer (0 = unchanged, 1 = full). NHT uses projection at 1, layers 1–39.'))}</div></div>
+        <div class="field">
+          <label for="runtimeKv">KV Cache</label>
+          <select id="runtimeKv">${[['auto',tr('自动','Auto')],['q8_0','K q8_0 / V q8_0'],['k8v4','K q8_0 / V q4_0'],['q4_0','K q4_0 / V q4_0']].map(([id,label])=>`<option value="${id}" ${id===s.config.kvCacheMode?'selected':''}>${esc(label)}</option>`).join('')}</select>
+          <label><input type="checkbox" id="runtimeFlash" ${s.config.flashAttention!==false?'checked':''}> Flash Attention</label>
+          <small id="kvHint"></small>
+        </div>
         <div style="margin-top:10px">${rangeControl({id:'field-context',label:t('上下文长度'),value:s.config.context,min:512,max:262144,scale:[512,1024,2048,4096,8192,16384,32768,65536,131072,262144],unit:'tokens'})}</div>
         <div class="setting-row" style="margin:10px 0 4px"><div><label for="visionEnabled" style="color:var(--fg);font-weight:500">${esc(t('启用视觉外挂（按需加载 mmproj）'))}</label><div class="settings-muted">${esc(t('关闭可省约 0.9 GB 内存，需看图时再开。'))}</div></div><label class="toggle"><input id="visionEnabled" type="checkbox" ${s.config.visionEnabled?'checked':''}><span></span></label></div>
         <div class="setting-actions" style="margin-top:14px"><button class="primary" id="runtimeApply">${esc(t('保存并应用'))}</button><button id="runtimeStop">${esc(t('停止服务'))}</button><button id="runtimeTest">${esc(t('测试连接'))}</button></div>
@@ -479,6 +485,23 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         ${state.providers.length?state.providers.map(p=>`<div class="provider-row"><div><div class="item-title">${esc(p.name)}</div><div class="item-sub">${esc(p.model||t('尚未选择模型'))}</div></div><button data-edit-provider="${p.id}">${esc(t('编辑'))}</button></div>`).join(''):`<div class="empty-state">${esc(t('暂未配置云端 API 服务（仅使用本地模型时无需配置）'))}</div>`}
       </div>
       <details class="setting-panel settings-fold"><summary>${esc(t('运行日志'))}</summary><div class="fold-body"><pre id="runtimeLog" class="runtime-log">${esc(s.log||t('暂无日志'))}</pre></div></details>`);
+    const kv=$('#runtimeKv'),flash=$('#runtimeFlash');
+    function showKvSettings(){
+      kv.value=s.config.kvCacheMode||'auto';
+      flash.checked=s.config.flashAttention!==false;
+      kv.disabled=!flash.checked;
+      flash.disabled=false;
+      $('#kvHint').textContent=tr('这两项自动保存，下次启动模型时生效。','Both settings save automatically for the next model launch. ')+
+        (flash.checked?tr('自动档在 32K 以内用 K8/V8，超过后 Qwen4 用 K4/V4，其他模型用 K8/V4。','Auto uses K8/V8 up to 32K, then K4/V4 for Qwen4 or K8/V4 for other models.'):
+          tr('Flash Attention 已关闭，将跳过 KV 量化，使用引擎默认格式。','Flash Attention is off. KV quantization will be omitted and engine defaults used.'));
+    }
+    showKvSettings();
+    kv.onchange=flash.onchange=guarded(async()=>{
+      kv.disabled=flash.disabled=true;
+      try{
+        Object.assign(s.config,await api('runtime.kvSettings',{kvCacheMode:kv.value,flashAttention:flash.checked}));
+      }finally{showKvSettings();}
+    });
     $('#runtimeApply').onclick=guarded(async()=>{const button=$('#runtimeApply');
       if($('#runtimeControlVectorMode').value==='add'&&$('#controlVectorEnabled').checked&&/qwen4-35b-a3b-cvec-nht\.gguf$/i.test($('#runtimeControlVector').value)&&Math.abs(+$('#runtimeControlVectorScale').value)>=0.5){
         if(!confirm(tr('NHT 原配投影模式。本机加法模式下 −0.5 已出现重复数字，建议关闭或先尝试低强度。仍要启用吗？','NHT is designed for projection. At −0.5 this additive engine produced repeated digits. Enable anyway?')))return;
