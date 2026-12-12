@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const {spawn} = require('node:child_process');
+const {spawn,execFile} = require('node:child_process');
 const {EventEmitter} = require('node:events');
 const {Readable,Transform}=require('node:stream');
 const {pipeline}=require('node:stream/promises');
@@ -53,13 +53,21 @@ class Runtime extends EventEmitter {
     fs.mkdirSync(path.dirname(this.configFile),{recursive:true});
     fs.mkdirSync(this.lorasDir,{recursive:true});
     fs.mkdirSync(this.controlVectorsDir,{recursive:true});
-    const fallback={model:'Qwen3-0.6B-Q8_0.gguf',context:16384,gpuLayers:99,gpuPercent:100,port:1234,autoStart:false,visionEnabled:false,lora:'',loraAdapters:{},loraScale:1,loraScales:{},controlVector:'',controlVectorEnabled:false,controlVectorScale:1,controlVectors:{},controlVectorScales:{},controlVectorEnabledModels:{},mtpEnabled:false,mtpModels:{},mtpDraftMaxModels:{},mtpDraftMax:1,softAcceptGamma:0.35,ubatchSize:512};
+    const fallback={model:'Qwen3-0.6B-Q8_0.gguf',context:16384,gpuLayers:99,gpuPercent:100,port:1234,autoStart:false,visionEnabled:false,lora:'',loraAdapters:{},loraScale:1,loraScales:{},controlVector:'',controlVectorEnabled:false,controlVectorScale:1,controlVectors:{},controlVectorMode:'add',controlVectorModes:{},controlVectorScales:{},controlVectorEnabledModels:{},mtpEnabled:false,mtpModels:{},mtpDraftMaxModels:{},mtpDraftMax:1,softAcceptGamma:0.35,ubatchSize:512};
     let parsed=null;
     if(fs.existsSync(this.configFile)){
       const raw=fs.readFileSync(this.configFile,'utf8');
       try{parsed=JSON.parse(raw.replace(/(?:\\n)+\s*$/,''));this.config={...fallback,...parsed};}
       catch(error){this.config=fallback;this.log='本地模型配置文件无法读取，已跳过自动启动。打开模型管理检查配置。\n'+error.message;}
     }else this.config=fallback;
+    // Old NHT presets were created for a different vector operation. Keep the
+    // selected file and strength, but require an explicit opt-in on this engine.
+    const cfg=this.config;
+    for(const [model,file] of Object.entries(cfg.controlVectors||{})){
+      if(cfg.controlVectorModes?.[model]==='project'||!/qwen4-35b-a3b-cvec-nht\.gguf$/i.test(file)||cfg.nhtConfirmed?.[model]||Math.abs(cfg.controlVectorScales?.[model]??1)<0.5)continue;
+      cfg.controlVectorEnabledModels[model]=false;
+      if(model===cfg.model)cfg.controlVectorEnabled=false;
+    }
     const gamma=this.config.softAcceptGamma;
     this.config.softAcceptGamma=Number.isFinite(gamma)&&gamma>=0&&gamma<=0.5?Math.round(gamma*100)/100:0.35;
     const initCap=this.mtpCapability(this.config.model);
@@ -122,8 +130,13 @@ class Runtime extends EventEmitter {
     }else next.controlVector='';
     if(value.controlVector!==undefined||modelChanged)next.controlVectors[next.model]=next.controlVector;
     if(modelChanged&&value.controlVectorScale===undefined&&next.controlVectorScales[next.model]!==undefined)next.controlVectorScale=next.controlVectorScales[next.model];
+    next.controlVectorModes={...this.config.controlVectorModes};
+    next.controlVectorMode=value.controlVectorMode??(modelChanged?(next.controlVectorModes[next.model]||'add'):this.config.controlVectorMode);
+    if(!['add','project'].includes(next.controlVectorMode))throw Error('未知控制向量模式');
+    next.controlVectorModes[next.model]=next.controlVectorMode;
     const rawCvecScale=next.controlVectorScale===undefined?1:Number(next.controlVectorScale);
     if(!Number.isFinite(rawCvecScale)||rawCvecScale<-2||rawCvecScale>2)throw Error('控制向量强度应在 -2.0–2.0 之间');
+    if(next.controlVectorMode==='project'&&(rawCvecScale<0||rawCvecScale>1))throw Error('正交投影强度应在 0–1 之间');
     next.controlVectorScale=Math.round(rawCvecScale*100)/100;
     if(value.controlVectorScale!==undefined||modelChanged)next.controlVectorScales[next.model]=next.controlVectorScale;
     if(modelChanged&&value.controlVectorEnabled===undefined){
@@ -132,6 +145,9 @@ class Runtime extends EventEmitter {
       next.controlVectorEnabled=!!next.controlVectorEnabled;
     }
     if(!next.controlVector)next.controlVectorEnabled=false;
+    if(value.controlVectorEnabled!==undefined&&/qwen4-35b-a3b-cvec-nht\.gguf$/i.test(next.controlVector)){
+      next.nhtConfirmed={...next.nhtConfirmed,[next.model]:!!value.controlVectorEnabled};
+    }
     if(value.controlVectorEnabled!==undefined||value.controlVector!==undefined||modelChanged)next.controlVectorEnabledModels[next.model]=next.controlVectorEnabled;
     next.visionEnabled=!!next.visionEnabled;
     next.mtpEnabled=!!next.mtpEnabled;
@@ -157,12 +173,12 @@ class Runtime extends EventEmitter {
     }else if(modelChanged&&mtpCap.supported){
       next.mtpDraftMax=next.mtpDraftMaxModels[next.model]||mtpCap.defaultDraftMax||1;
     }
-    this.config=next;fs.writeFileSync(this.configFile,JSON.stringify(next,null,2));return next;
+    fs.writeFileSync(this.configFile,JSON.stringify(next,null,2));this.config=next;this.inventory=null;return next;
   }
   models() {
     const dir=path.join(this.root,'models');
     if(!fs.existsSync(dir))return [];
-    return fs.readdirSync(dir).filter(n=>n.endsWith('.gguf')&&!isSplitNonFirstShard(n)&&!isVisionProjectorFile(n)).map(name=>({name,size:fs.statSync(path.join(dir,name)).size}));
+    return fs.readdirSync(dir).filter(n=>n.endsWith('.gguf')&&!isSplitNonFirstShard(n)&&!isVisionProjectorFile(n)).map(name=>({name,size:this.resolveModelShardPaths(name).reduce((sum,file)=>sum+fs.statSync(file).size,0)}));
   }
   visionModels() {
     const dir=path.join(this.root,'models');
@@ -177,9 +193,20 @@ class Runtime extends EventEmitter {
     if(!fs.existsSync(this.controlVectorsDir))return [];
     return fs.readdirSync(this.controlVectorsDir).filter(n=>n.endsWith('.gguf')).map(name=>({name,size:fs.statSync(path.join(this.controlVectorsDir,name)).size,compatible:isControlVectorCompatible(this.config.model,name)}));
   }
-  async status() {
+  async health() {
     let online=false;try {const r=await fetch(`http://127.0.0.1:${this.config.port}/health`,{signal:AbortSignal.timeout(1000)});online=r.ok;}catch{}
-    const models=this.models();const allLoras=this.loras();const modelLoraMap=Object.fromEntries(models.map(m=>[m.name,allLoras.map(l=>({...l,compatible:isLoraCompatible(m.name,l.name)}))]));const allCvecs=this.controlVectors();const modelControlVectorMap=Object.fromEntries(models.map(m=>[m.name,allCvecs.map(c=>({...c,compatible:isControlVectorCompatible(m.name,c.name)}))]));return {config:{...this.config,mmproj:this.resolveVisionProjector(),visionProjectors:Object.fromEntries(models.map(m=>[m.name,this.resolveVisionProjector(m.name)]).filter(([,p])=>p))},models,visionModels:this.visionModels(),loras:allLoras,modelLoraMap,controlVectors:allCvecs,modelControlVectorMap,mtp:this.mtpCapability(this.config.model),modelMtpMap:Object.fromEntries(models.map(m=>[m.name,this.mtpCapability(m.name)])),online,owned:!!this.child,log:this.log.slice(-14000),jobs:[...this.jobs.values()].map(({controller,...job})=>job)};
+    return {online,owned:!!this.child};
+  }
+  async status() {
+    const {online}=await this.health();
+    const now=Date.now();
+    if(!this.inventory||now-this.inventory.time>2000){
+      this.inventory={time:now,data:this.scanInventory()};
+    }
+    return {...this.inventory.data,online,owned:!!this.child,log:this.log.slice(-14000),jobs:[...this.jobs.values()].map(({controller,...job})=>job)};
+  }
+  scanInventory(){
+    const models=this.models();const allLoras=this.loras();const modelLoraMap=Object.fromEntries(models.map(m=>[m.name,allLoras.map(l=>({...l,compatible:isLoraCompatible(m.name,l.name)}))]));const allCvecs=this.controlVectors();const modelControlVectorMap=Object.fromEntries(models.map(m=>[m.name,allCvecs.map(c=>({...c,compatible:isControlVectorCompatible(m.name,c.name)}))]));return {config:{...this.config,mmproj:this.resolveVisionProjector(),visionProjectors:Object.fromEntries(models.map(m=>[m.name,this.resolveVisionProjector(m.name)]).filter(([,p])=>p))},models,visionModels:this.visionModels(),loras:allLoras,modelLoraMap,controlVectors:allCvecs,modelControlVectorMap,mtp:this.mtpCapability(this.config.model),modelMtpMap:Object.fromEntries(models.map(m=>[m.name,this.mtpCapability(m.name)]))};
   }
   hasNativeMtp(modelName){
     const keyName=String(modelName||'');
@@ -325,7 +352,10 @@ class Runtime extends EventEmitter {
       const draftMax=this.config.mtpDraftMax||cap.defaultDraftMax||1;
       specArgs.push('--spec-type',cap.specType||'draft-mtp','--spec-draft-n-max',String(draftMax));
     }
-    return ['-m',model,'--host','127.0.0.1','--port',String(this.config.port),'--parallel','1','--cont-batching','-c',String(this.config.context||16384),'-ngl',String(this.config.gpuLayers??99),...(this.hasLazyEmbeddingTable(this.config.model)?['--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU']:[]),'-b',String(Math.max(2048,(Number(this.config.ubatchSize)||512)*2)),'-ub',String(this.config.ubatchSize||512),'--cache-reuse','256','--cache-type-k','q8_0','--cache-type-v','q8_0','--flash-attn',isRaonModel(this.config.model)?'on':'auto',...specArgs,'--min-p','0.05',...(projector?['--mmproj',path.join(this.root,'models',projector)]:[]),...(loraFile?(Math.abs((Number(this.config.loraScale)||1)-1)>0.001?['--lora-scaled',loraFile,String(Number(this.config.loraScale)||1)]:['--lora',loraFile]):[]),...(this.config.controlVectorEnabled&&cvecFile?(Math.abs((Number(this.config.controlVectorScale??1))-1)>0.001?['--control-vector-scaled',cvecFile,String(Number(this.config.controlVectorScale??1))]:['--control-vector',cvecFile]):[]),'--no-warmup','--alias','local-qwen3','--jinja','--reasoning-format','auto','--reasoning','auto','--reasoning-budget','-1','--no-reasoning-preserve'];
+    const project=this.config.controlVectorEnabled&&cvecFile&&this.config.controlVectorMode==='project';
+    const projectionArgs=project?['--cvec-mode','project']:[];
+    if(project&&/qwen4-35b-a3b-cvec-nht\.gguf$/i.test(cvecFile))projectionArgs.push('--control-vector-layer-range','1','39');
+    return ['-m',model,...projectionArgs,'--host','127.0.0.1','--port',String(this.config.port),'--parallel','1','--cont-batching','-c',String(this.config.context||16384),'-ngl',String(this.config.gpuLayers??99),...(this.hasLazyEmbeddingTable(this.config.model)?['--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU']:[]),'-b',String(Math.max(2048,(Number(this.config.ubatchSize)||512)*2)),'-ub',String(this.config.ubatchSize||512),'--cache-reuse','256','--cache-type-k','q8_0','--cache-type-v','q8_0','--flash-attn',isRaonModel(this.config.model)?'on':'auto',...specArgs,'--min-p','0.05',...(projector?['--mmproj',path.join(this.root,'models',projector)]:[]),...(loraFile?(Math.abs((Number(this.config.loraScale)||1)-1)>0.001?['--lora-scaled',loraFile,String(Number(this.config.loraScale)||1)]:['--lora',loraFile]):[]),...(this.config.controlVectorEnabled&&cvecFile?(Math.abs((Number(this.config.controlVectorScale??1))-1)>0.001?['--control-vector-scaled',cvecFile,String(Number(this.config.controlVectorScale??1))]:['--control-vector',cvecFile]):[]),'--no-warmup','--alias','local-qwen3','--jinja','--reasoning-format','auto','--reasoning','auto','--reasoning-budget','-1','--no-reasoning-preserve'];
   }
   buildServerEnv(){
     return {
@@ -335,9 +365,32 @@ class Runtime extends EventEmitter {
       LLAMA_SPEC_SOFT_MINP:'0.05'
     };
   }
-  async start() {
+  // Keep logical args portable. Resolve the engine-specific CLI only before spawn.
+  async launchArgs(bin,args,readHelp=execFile){
+    if(!args.some(x=>x==='--control-vector-scaled'||x==='--lora-scaled'||x==='--cvec-mode'))return args;
+    const help=await new Promise((resolve,reject)=>readHelp(bin,['--help'],{windowsHide:true,timeout:10000},(err,out,stderr)=>err?reject(err):resolve(out+'\n'+stderr)));
+    if(args.includes('--cvec-mode')&&!/--cvec-mode\b[^\n]*project/i.test(help))throw Error('引擎不支持正交投影，请安装支持 --cvec-mode project 的 llama-server，或切回加法。');
+    const argv=[...args];
+    for(const flag of ['--control-vector-scaled','--lora-scaled']){
+      const i=argv.indexOf(flag);
+      if(i<0)continue;
+      const usage=help.split(/\r?\n/).find(line=>line.includes(flag));
+      if(!usage)throw Error('引擎不支持 '+flag);
+      if(!/(?:FNAME|FILE|PATH):SCALE/i.test(usage))continue;
+      const file=path.relative(this.root,argv[i+1]);
+      if(/[,:]/.test(file))throw Error('缩放参数的文件名不能含逗号或冒号');
+      argv.splice(i+1,2,file+':'+argv[i+2]);
+    }
+    return argv;
+  }
+  async start(){
+    if(this.starting)return this.starting;
+    this.starting=this.startOnce();
+    try{return await this.starting;}finally{this.starting=null;}
+  }
+  async startOnce() {
     if(this.child)return {starting:true};
-    const state=await this.status();
+    const state=await this.health();
     if(state.online)throw Error('端口已有推理服务。请先停止原服务，或选择其他端口。');
     const model=path.join(this.root,'models',this.config.model);
     if(!fs.existsSync(model))throw Error('模型文件不存在，请先导入或下载');
@@ -358,7 +411,8 @@ class Runtime extends EventEmitter {
     const cvecFile=(this.config.controlVectorEnabled&&this.config.controlVector)?path.join(this.controlVectorsDir,this.config.controlVector):'';
     if(cvecFile&&!fs.existsSync(cvecFile))throw Error('控制向量文件不存在：'+this.config.controlVector);
     const llamaBin=this.resolveServerBinary();
-    const child=spawn(llamaBin,this.buildServerArgs(model,projector,loraFile,cvecFile),{windowsHide:true,cwd:this.root,env:this.buildServerEnv()});
+    const argv=await this.launchArgs(llamaBin,this.buildServerArgs(model,projector,loraFile,cvecFile));
+    const child=spawn(llamaBin,argv,{windowsHide:true,cwd:this.root,env:this.buildServerEnv()});
     this.child=child;
     const log=data=>{this.log=(this.log+data.toString()).slice(-24000);};
     child.stdout.on('data',log);child.stderr.on('data',log);
@@ -369,7 +423,7 @@ class Runtime extends EventEmitter {
   scheduleBackgroundWarmup(child){
     const port=this.config.port;
     (async()=>{
-      const end=Date.now()+180000;
+      const end=Date.now()+300000;
       while(Date.now()<end&&this.child===child){
         try{
           const r=await fetch(`http://127.0.0.1:${port}/health`,{signal:AbortSignal.timeout(800)});
@@ -390,6 +444,7 @@ class Runtime extends EventEmitter {
     })().catch(()=>{});
   }
   async stop() {
+    if(this.starting)await this.starting.catch(()=>{});
     const child=this.child;if(!child)return {stopped:true};
     const pid=child.pid;
     await new Promise(resolve=>{
@@ -412,7 +467,7 @@ class Runtime extends EventEmitter {
     const end=Date.now()+300000;
     while(Date.now()<end){
       if(signal?.aborted)throw Error('已停止');
-      const s=await this.status();
+      const s=await this.health();
       if(s.online)return;
       if(!s.owned){
         const tail=String(this.log||'').trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' | ').slice(0,220);
@@ -427,6 +482,7 @@ class Runtime extends EventEmitter {
     if(url.protocol!=='https:')throw Error('请输入 HTTPS 模型下载地址');
     const filename=decodeURIComponent(url.pathname.split('/').pop());
     if(!filename.endsWith('.gguf')||path.basename(filename)!==filename)throw Error('链接必须指向一个 .gguf 文件');
+    fs.mkdirSync(path.join(this.root,'models'),{recursive:true});
     const target=path.join(this.root,'models',filename);
     if(fs.existsSync(target))throw Error('同名模型已存在');
     if([...this.jobs.values()].some(j=>j.name===filename&&j.status==='downloading'))throw Error('该模型正在下载');
@@ -443,9 +499,10 @@ class Runtime extends EventEmitter {
     try {
       const counter=new Transform({transform(chunk,encoding,callback){job.received+=chunk.length;callback(null,chunk);}});
       await pipeline(Readable.fromWeb(r.body),counter,output,{signal:job.controller.signal});
+      if(job.total&&!r.headers.get('content-encoding')&&job.received!==job.total)throw Error('模型下载长度不符');
       const handle=fs.openSync(target+'.part','r');const magic=Buffer.alloc(4);fs.readSync(handle,magic,0,4,0);fs.closeSync(handle);
       if(magic.toString()!=='GGUF')throw Error('下载内容不是有效的 GGUF 文件');
-      fs.renameSync(target+'.part',target);job.status='completed';
+      fs.renameSync(target+'.part',target);this.inventory=null;job.status='completed';
     } catch(e){output.destroy();throw e;}
   }
   dispose(){for(const job of this.jobs.values())if(job.status==='downloading')job.controller.abort();const child=this.child;this.child=null;if(child){const pid=child.pid;try{child.kill();}catch{}if(process.platform==='win32'&&pid){try{spawn('taskkill',['/PID',String(pid),'/T','/F'],{windowsHide:true,stdio:'ignore'});}catch{}}}}

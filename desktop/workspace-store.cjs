@@ -20,6 +20,10 @@ class WorkspaceStore{
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_message_session_created ON message(session_id, created);
       CREATE INDEX IF NOT EXISTS idx_session_list ON session(deleted_at, pinned, updated);`);
     this.migrateContext(fts);
+    const legacy=this.db.prepare("SELECT value FROM preference WHERE key='searchApiKey'").get();
+    if(legacy && typeof JSON.parse(legacy.value)==='string' && this.crypto?.isEncryptionAvailable?.()){
+      this.preferences({searchApiKey:JSON.parse(legacy.value)});
+    }
     this.db.prepare("UPDATE message SET status='interrupted' WHERE status='streaming'").run();
   }
   migrateContext(fts){
@@ -112,9 +116,27 @@ class WorkspaceStore{
     return rows.map(row=>{const lower=row.content.toLowerCase();const positions=keywords.map(k=>lower.indexOf(k)).filter(i=>i>=0);const start=Math.max(0,(positions.length?Math.min(...positions):0)-160);return {...row,content:(start?'[前文省略]\n':'')+row.content.slice(start,start+2400)+(start+2400<row.content.length?'\n[后文省略]':'')};});
   }
   name(value){const s=String(value||'').trim();if(!s||s.length>120)throw Error('名称应为 1–120 个字符');return s;}
-  getPreferences(){return Object.fromEntries(this.db.prepare('SELECT * FROM preference').all().map(p=>[p.key,JSON.parse(p.value)]));}
+  getPreferences(){
+    const prefs=Object.fromEntries(this.db.prepare('SELECT * FROM preference').all().map(p=>[p.key,JSON.parse(p.value)]));
+    prefs.hasSearchApiKey=!!prefs.searchApiKey;
+    delete prefs.searchApiKey;
+    return prefs;
+  }
+  searchSecret(){
+    const row=this.db.prepare("SELECT value FROM preference WHERE key='searchApiKey'").get();
+    if(!row)return '';
+    const value=JSON.parse(row.value);
+    if(!value)return '';
+    if(!value.encrypted)throw Error('系统密钥加密暂不可用，请重新保存搜索密钥');
+    return this.crypto.decryptString(Buffer.from(value.encrypted,'base64'));
+  }
   snapshot(){return {projects:this.db.prepare('SELECT * FROM project ORDER BY created').all(),sections:this.db.prepare('SELECT * FROM sidebar_section ORDER BY created').all(),sessions:this.db.prepare('SELECT * FROM session WHERE deleted_at IS NULL ORDER BY pinned DESC,updated DESC').all(),providers:this.db.prepare('SELECT id,name,base,model,secret != \'\' AS hasKey FROM provider ORDER BY created').all(),preferences:this.getPreferences()};}
-  preferences(values){for(const [key,value]of Object.entries(values))this.db.prepare('INSERT INTO preference VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,JSON.stringify(value));}
+  preferences(values){
+    if(values.searchApiKey){
+      if(!this.crypto?.isEncryptionAvailable?.())throw Error('系统密钥加密暂不可用');
+      values={...values,searchApiKey:{encrypted:this.crypto.encryptString(values.searchApiKey).toString('base64')}};
+    }
+    for(const [key,value]of Object.entries(values))this.db.prepare('INSERT INTO preference VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,JSON.stringify(value));}
   projectSave(p){const id=p.id||randomUUID(),old=this.db.prepare('SELECT * FROM project WHERE id=?').get(id);const icon=String(p.icon||old?.icon||'folder').slice(0,32),color=/^#[0-9a-f]{6}$/i.test(p.color||'')?p.color:old?.color||'#d97757';this.db.prepare('INSERT INTO project(id,name,folder,instructions,created,icon,color) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,folder=excluded.folder,instructions=excluded.instructions,icon=excluded.icon,color=excluded.color').run(id,this.name(p.name),String(p.folder??old?.folder??''),String(p.instructions??old?.instructions??''),Date.now(),icon,color);return id;}
   projectDelete(id){this.db.transaction(()=>{
     this.db.prepare('UPDATE session SET deleted_at=? WHERE project_id=? AND deleted_at IS NULL').run(Date.now(),id);

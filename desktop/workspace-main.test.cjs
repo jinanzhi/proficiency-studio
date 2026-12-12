@@ -141,3 +141,58 @@ test('普通聊天因本地模型启动失败时不生成任务记录',async()=>
  assert.ok(deltas.length>0);assert.ok(deltas.every(e=>e.content.includes('我先查阅说明')));
  }finally{h.store.close();}
  });
+
+test('failed setup rolls back messages and never leaves the local slot occupied',async()=>{
+  const h=await harness(true);
+  try{
+    const orig=h.store.messageAttachments;
+    h.store.messageAttachments=()=>{throw Error('write fault');};
+    await assert.rejects(h.call('chat.send',{sessionId:h.id,text:'test',providerId:'local'}),/write fault/);
+    assert.equal(h.store.session(h.id).messages.length,0);
+    h.store.messageAttachments=orig;
+    await h.send('retry');
+    assert.equal(h.store.session(h.id).messages.length,2);
+  }finally{h.store.close();}
+});
+
+test('checkpoint survives final write failure and the next local request succeeds',async()=>{
+  const h=await harness(true);
+  try{
+    const orig=h.store.finishMessage;
+    h.store.finishMessage=function(...args){
+      if(args[3]==='done')throw Error('final write fault');
+      return orig.apply(this,args);
+    };
+    await assert.rejects(h.send('test'),/final write fault/);
+    assert.match(h.store.session(h.id).messages.at(-1).content,/回复正文/);
+    h.store.finishMessage=orig;
+    await h.send('retry');
+  }finally{h.store.close();}
+});
+
+test('search keys never appear in preferences or plaintext storage',async()=>{
+  const h=await harness(false);
+  try{
+    await assert.rejects(h.call('preferences.save',{searchApiKey:'dummy-key'}),/加密/);
+    h.store.crypto={isEncryptionAvailable:()=>true,encryptString:s=>Buffer.from(s),decryptString:b=>b.toString()};
+    await h.call('preferences.save',{searchApiKey:'dummy-key'});
+    assert.equal(h.store.searchSecret(),'dummy-key');
+    assert.equal(h.store.snapshot().preferences.searchApiKey,undefined);
+    assert.equal(h.store.snapshot().preferences.hasSearchApiKey,true);
+    assert.ok(!h.store.db.prepare("SELECT value FROM preference WHERE key='searchApiKey'").get().value.includes('dummy-key'));
+    await h.call('preferences.save',{searchApiKey:''});
+    assert.equal(h.store.searchSecret(),'');
+  }finally{h.store.close();}
+});
+
+test('one model turn cannot consume an SD catalog that it just requested',async()=>{
+  const calls=[{topic:'sd_paint'},{topic:'sd_paint',skills:['Fixture']}].map((args,index)=>({
+    index,id:'g'+index,type:'function',function:{name:'get_tool_guide',arguments:JSON.stringify(args)}
+  }));
+  const h=await harness(false,{streamSteps:[{tool_calls:calls},{content:'只看说明'}]});
+  try{
+    await h.send('查阅目录与说明');
+    const next=h.requests.filter(x=>x.body.stream)[1].body.messages;
+    assert.match(next.find(x=>x.tool_call_id==='g1').content,/先单独查阅生图目录/);
+  }finally{h.store.close();}
+});

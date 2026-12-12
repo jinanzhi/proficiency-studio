@@ -441,7 +441,7 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         <div class="panel-head-row"><h3>${esc(t('当前本地模型'))}</h3><span id="runtimeStatus" class="status-label">${esc(runtimeStatusLabel(s))}</span></div>
         <div class="field"><label for="runtimeModel">${esc(t('模型'))}</label><select id="runtimeModel">${s.models.map(m=>`<option value="${esc(m.name)}" ${m.name===s.config.model?'selected':''}>${esc(m.name.replace(/-00001-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,''))}</option>`).join('')}</select></div>
         <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><label for="runtimeLora" style="margin:0">${esc(t('LoRA 适配器'))}</label><button id="importLoraInline" type="button" style="padding:3px 10px;font-size:12px">${esc(t('导入 LoRA'))}</button></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><select id="runtimeLora" style="flex:1"><option value="">${esc(t('不使用 LoRA'))}</option></select><select id="runtimeLoraScale" title="${esc(tr('LoRA 权重系数（--lora-scaled）','LoRA scale factor (--lora-scaled)'))}" style="width:116px">${[0.4,0.5,0.6,0.7,0.8,0.9,1.0,1.2].map(v=>`<option value="${v}" ${Math.abs((s.config.loraScale??1)-v)<0.01?'selected':''}>${esc(tr('权重 '+v.toFixed(1),'Weight '+v.toFixed(1)))}</option>`).join('')}</select></div></div>
-        <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><label for="runtimeControlVector" style="margin:0">${esc(t('控制向量（Control Vector）'))}</label><div style="display:flex;align-items:center;gap:8px"><label class="toggle" title="${esc(t('启用或停用当前模型的控制向量'))}"><input id="controlVectorEnabled" type="checkbox" ${s.config.controlVectorEnabled?'checked':''}><span></span></label><button id="importControlVectorInline" type="button" style="padding:3px 10px;font-size:12px">${esc(t('导入控制向量'))}</button></div></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><select id="runtimeControlVector" style="flex:1"><option value="">${esc(t('不使用控制向量'))}</option></select><select id="runtimeControlVectorScale" title="${esc(tr('控制向量强度（--control-vector-scaled）','Control vector scale (--control-vector-scaled)'))}" style="width:116px">${[-1.5,-1.0,-0.5,0.5,0.75,1.0,1.25,1.5,1.75,2.0].map(v=>`<option value="${v}" ${Math.abs((s.config.controlVectorScale??1)-v)<0.01?'selected':''}>${esc(tr('强度 '+v.toFixed(2).replace(/\.?0+$/,''),'Scale '+v.toFixed(2).replace(/\.?0+$/,'')))}</option>`).join('')}</select></div><div class="settings-muted" style="margin-top:4px">${esc(t('按模型自动记忆，切换模型时自动挂载对应控制向量与开关状态（目录：control_vectors/）。'))}</div></div>
+        <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><label for="runtimeControlVector" style="margin:0">${esc(t('控制向量（Control Vector）'))}</label><div style="display:flex;align-items:center;gap:8px"><label class="toggle" title="${esc(t('启用或停用当前模型的控制向量'))}"><input id="controlVectorEnabled" type="checkbox" ${s.config.controlVectorEnabled?'checked':''}><span></span></label><button id="importControlVectorInline" type="button" style="padding:3px 10px;font-size:12px">${esc(t('导入控制向量'))}</button></div></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><select id="runtimeControlVector" style="flex:1"><option value="">${esc(t('不使用控制向量'))}</option></select><select id="runtimeControlVectorMode" aria-label="Control vector mode" style="width:130px"><option value="add">${esc(tr('加法','Add'))}</option><option value="project">${esc(tr('正交投影','Projection'))}</option></select><select id="runtimeControlVectorScale" title="${esc(tr('控制向量强度（--control-vector-scaled）','Control vector scale (--control-vector-scaled)'))}" style="width:116px">${[...new Set([-2,-1.5,-1,-0.5,-0.25,-0.1,0,0.1,0.25,0.5,0.75,1,1.25,1.5,1.75,2,s.config.controlVectorScale??1,...Object.values(s.config.controlVectorScales||{})])].sort((a,b)=>a-b).map(v=>`<option value="${v}" ${Math.abs((s.config.controlVectorScale??1)-v)<0.01?'selected':''}>${esc(tr('强度 '+v.toFixed(2).replace(/\.?0+$/,''),'Scale '+v.toFixed(2).replace(/\.?0+$/,'')))}</option>`).join('')}</select></div><div class="settings-muted" style="margin-top:4px">${esc(t('按模型自动记忆，切换模型时自动挂载对应控制向量与开关状态（目录：control_vectors/）。'))} ${esc(tr('加法支持正负强度。正交投影按层移除指定方向，0 保留原样，1 完全投影。NHT 原配投影 1，层 1–39。','Add supports signed scales. Projection removes the selected direction per layer (0 = unchanged, 1 = full). NHT uses projection at 1, layers 1–39.'))}</div></div>
         <div style="margin-top:10px">${rangeControl({id:'field-context',label:t('上下文长度'),value:s.config.context,min:512,max:262144,scale:[512,1024,2048,4096,8192,16384,32768,65536,131072,262144],unit:'tokens'})}</div>
         <div class="setting-row" style="margin:10px 0 4px"><div><label for="visionEnabled" style="color:var(--fg);font-weight:500">${esc(t('启用视觉外挂（按需加载 mmproj）'))}</label><div class="settings-muted">${esc(t('关闭可省约 0.9 GB 内存，需看图时再开。'))}</div></div><label class="toggle"><input id="visionEnabled" type="checkbox" ${s.config.visionEnabled?'checked':''}><span></span></label></div>
         <div class="setting-actions" style="margin-top:14px"><button class="primary" id="runtimeApply">${esc(t('保存并应用'))}</button><button id="runtimeStop">${esc(t('停止服务'))}</button><button id="runtimeTest">${esc(t('测试连接'))}</button></div>
@@ -479,7 +479,11 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         ${state.providers.length?state.providers.map(p=>`<div class="provider-row"><div><div class="item-title">${esc(p.name)}</div><div class="item-sub">${esc(p.model||t('尚未选择模型'))}</div></div><button data-edit-provider="${p.id}">${esc(t('编辑'))}</button></div>`).join(''):`<div class="empty-state">${esc(t('暂未配置云端 API 服务（仅使用本地模型时无需配置）'))}</div>`}
       </div>
       <details class="setting-panel settings-fold"><summary>${esc(t('运行日志'))}</summary><div class="fold-body"><pre id="runtimeLog" class="runtime-log">${esc(s.log||t('暂无日志'))}</pre></div></details>`);
-    $('#runtimeApply').onclick=guarded(async()=>{const button=$('#runtimeApply');button.disabled=true;try{const applied=await api('runtime.apply',{model:$('#runtimeModel').value,mmproj:$('#runtimeVision').value,lora:$('#runtimeLora').value,loraScale:+$('#runtimeLoraScale').value,controlVector:$('#runtimeControlVector').value,controlVectorEnabled:$('#controlVectorEnabled').checked,controlVectorScale:+$('#runtimeControlVectorScale').value,visionEnabled:$('#visionEnabled').checked,context:+$('#field-context').value,gpuPercent:+$('#field-gpuPercent').value,gpuLayers:(+$('#field-gpuPercent').value>=100?99:+$('#field-gpuPercent').value<=0?0:Math.max(1,Math.round(+$('#field-gpuPercent').value/100*41))),port:+$('#field-port').value,autoStart:$('#autoStart').checked,mtpEnabled:$('#mtpEnabled').checked,mtpDraftMax:+$('#mtpDraftMax').value,softAcceptGamma:+$('#softAcceptGamma').value,ubatchSize:+$('#ubatchSize').value});updateVisionToggle();window.runtimeModel=$('#runtimeModel').value.replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'');renderModels();notify(applied?.visionNotice||tr('设置已应用','Settings applied'));}finally{button.disabled=false;}});
+    $('#runtimeApply').onclick=guarded(async()=>{const button=$('#runtimeApply');
+      if($('#runtimeControlVectorMode').value==='add'&&$('#controlVectorEnabled').checked&&/qwen4-35b-a3b-cvec-nht\.gguf$/i.test($('#runtimeControlVector').value)&&Math.abs(+$('#runtimeControlVectorScale').value)>=0.5){
+        if(!confirm(tr('NHT 原配投影模式。本机加法模式下 −0.5 已出现重复数字，建议关闭或先尝试低强度。仍要启用吗？','NHT is designed for projection. At −0.5 this additive engine produced repeated digits. Enable anyway?')))return;
+      }
+      button.disabled=true;try{const applied=await api('runtime.apply',{model:$('#runtimeModel').value,mmproj:$('#runtimeVision').value,lora:$('#runtimeLora').value,loraScale:+$('#runtimeLoraScale').value,controlVector:$('#runtimeControlVector').value,controlVectorEnabled:$('#controlVectorEnabled').checked,controlVectorMode:$('#runtimeControlVectorMode').value,controlVectorScale:+$('#runtimeControlVectorScale').value,visionEnabled:$('#visionEnabled').checked,context:+$('#field-context').value,gpuPercent:+$('#field-gpuPercent').value,gpuLayers:(+$('#field-gpuPercent').value>=100?99:+$('#field-gpuPercent').value<=0?0:Math.max(1,Math.round(+$('#field-gpuPercent').value/100*41))),port:+$('#field-port').value,autoStart:$('#autoStart').checked,mtpEnabled:$('#mtpEnabled').checked,mtpDraftMax:+$('#mtpDraftMax').value,softAcceptGamma:+$('#softAcceptGamma').value,ubatchSize:+$('#ubatchSize').value});updateVisionToggle();window.runtimeModel=$('#runtimeModel').value.replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'');renderModels();notify(applied?.visionNotice||tr('设置已应用','Settings applied'));}finally{button.disabled=false;}});
     $('#runtimeStop').onclick=guarded(async()=>{await api('runtime.stop');await pollRuntime();});$('#runtimeTest').onclick=guarded(async()=>{const r=await api('runtime.test');notify(r||t('连接成功'));});$('#importModel').onclick=guarded(async()=>{await api('runtime.import');await settings('models');});$('#addProvider')?.addEventListener('click',()=>providerForm());document.querySelectorAll('[data-edit-provider]').forEach(b=>b.onclick=()=>providerForm(state.providers.find(p=>p.id===b.dataset.editProvider)));$('#downloadModel').onclick=guarded(async()=>{await api('runtime.download',$('#downloadUrl').value.trim());$('#downloadUrl').value='';notify(tr('下载已开始','Download started'));await pollRuntime();});const syncMtpUi=(modelName)=>{
       const cap=s.modelMtpMap?.[modelName]||{supported:false,reason:tr('当前模型不支持 MTP 投机解码','This model does not support MTP speculative decoding')};
       const chk=$('#mtpEnabled'),depth=$('#mtpDraftMax'),hint=$('#mtpHint');
@@ -523,6 +527,13 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         scaleSel.disabled=!sel?.value;
       }
     };
+    const syncVectorMode=()=>{
+      const mode=$('#runtimeControlVectorMode'),scale=$('#runtimeControlVectorScale');
+      const project=mode.value==='project';
+      mode.disabled=!$('#runtimeControlVector').value||!$('#controlVectorEnabled').checked;
+      for(const opt of scale.options)opt.disabled=project&&(+opt.value<0||+opt.value>1);
+      if(project&&(+scale.value<0||+scale.value>1))scale.value='1';
+    };
     const syncControlVectorUi=(modelName)=>{
       const list=(s.modelControlVectorMap?.[modelName]||s.controlVectors||[]);
       const remembered=s.config.controlVectors?.[modelName];
@@ -540,6 +551,8 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         const sc=s.config.controlVectorScales?.[modelName]??s.config.controlVectorScale??1;
         scaleSel.value=String(Number(sc));
         scaleSel.disabled=!hasFile||!enabled;
+        $('#runtimeControlVectorMode').value=s.config.controlVectorModes?.[modelName]||'add';
+        syncVectorMode();
       }
     };
     $('#importLoraInline')?.addEventListener('click',guarded(async()=>{await api('runtime.importLora');await settings('models');}));
@@ -548,6 +561,11 @@ async function settings(tab='models'){const sequence=++settingsSequence;
     $('#importControlVectorInline')?.addEventListener('click',guarded(async()=>{await api('runtime.importControlVector');await settings('models');}));
     $('#runtimeControlVector')?.addEventListener('change',()=>{const hasFile=!!$('#runtimeControlVector').value;if($('#controlVectorEnabled')){$('#controlVectorEnabled').disabled=!hasFile;$('#controlVectorEnabled').checked=hasFile;}if($('#runtimeControlVectorScale'))$('#runtimeControlVectorScale').disabled=!hasFile;$('#saveStatus').textContent=tr('待应用','Pending');});
     $('#controlVectorEnabled')?.addEventListener('change',()=>{if($('#runtimeControlVectorScale'))$('#runtimeControlVectorScale').disabled=!$('#runtimeControlVector').value||!$('#controlVectorEnabled').checked;$('#saveStatus').textContent=tr('待应用','Pending');});
+    $('#runtimeControlVector')?.addEventListener('change',syncVectorMode);
+    $('#controlVectorEnabled')?.addEventListener('change',syncVectorMode);
+    $('#runtimeControlVectorMode')?.addEventListener('change',()=>{
+      syncVectorMode();$('#saveStatus').textContent=tr('待应用','Pending');
+    });
     $('#runtimeControlVectorScale')?.addEventListener('change',()=>{$('#saveStatus').textContent=tr('待应用','Pending');});
     syncMtpUi($('#runtimeModel').value);
     syncLoraUi($('#runtimeModel').value);
@@ -839,7 +857,7 @@ async function renderPluginsSettings(sequence){
       <div class="panel-head-row"><h3>${esc(t('联网搜索与本地知识库'))}</h3></div>
       <div class="runtime-grid">
         <div class="field"><label for="searchProvider">${esc(t('搜索通道'))}</label><select id="searchProvider"><option value="builtin" ${(state.preferences.searchProvider||'builtin')==='builtin'?'selected':''}>${esc(t('免费内置（必应 + 兜底）'))}</option><option value="tavily" ${state.preferences.searchProvider==='tavily'?'selected':''}>Tavily AI Search</option><option value="bocha" ${state.preferences.searchProvider==='bocha'?'selected':''}>${esc(t('博查 AI 搜索'))}</option></select></div>
-        <div class="field"><label for="searchApiKey">${esc(t('搜索 API Key（选填）'))}</label><div style="display:flex;gap:6px"><input id="searchApiKey" type="password" placeholder="${esc(tr('tvly-... 或 sk-...','tvly-... or sk-...'))}" value="${esc(state.preferences.searchApiKey||'')}" style="flex:1"><button type="button" id="saveSearchApi">${esc(t('保存'))}</button></div></div>
+        <div class="field"><label for="searchApiKey">${esc(t('搜索 API Key（选填）'))}</label><div style="display:flex;gap:6px"><input id="searchApiKey" type="password" placeholder="${esc(state.preferences.hasSearchApiKey?tr('已加密保存，留空保存可清除','Saved securely. Save blank to clear'):tr('tvly-... 或 sk-...','tvly-... or sk-...'))}" value="" autocomplete="new-password" style="flex:1"><button type="button" id="saveSearchApi">${esc(t('保存'))}</button></div></div>
       </div>
       <div class="field" style="margin-top:10px">
         <label for="kbDirsInput">${esc(t('本地知识库目录（多目录用分号分隔）'))}</label>
@@ -905,8 +923,11 @@ async function renderPluginsSettings(sequence){
   }));
   $('#saveSearchApi')?.addEventListener('click',guarded(async()=>{
     const sp=$('#searchProvider').value,sk=$('#searchApiKey').value.trim();
+    if(!sk&&state.preferences.hasSearchApiKey&&!confirm(tr('清除已保存的搜索密钥？取消可保留密钥并切换搜索服务。','Clear the saved search key? Cancel to keep it and switch providers.'))){
+      await api('preferences.save',{searchProvider:sp});state.preferences.searchProvider=sp;notify(tr('已保留密钥','Saved key retained'));return;
+    }
     await api('preferences.save',{searchProvider:sp,searchApiKey:sk});
-    state.preferences.searchProvider=sp;state.preferences.searchApiKey=sk;
+    state.preferences.searchProvider=sp;state.preferences.hasSearchApiKey=!!sk;$('#searchApiKey').value='';$('#searchApiKey').placeholder=sk?tr('已加密保存，留空保存可清除','Saved securely. Save blank to clear'):'';
     notify(sp==='builtin'?tr('已切换为免费内置联网引擎','Switched to built-in free search'):sk?tr('高速联网搜索 API 已保存','Search API key saved'):tr('已保存（未填 Key 将回退内置）','Saved (will fall back to built-in without key)'));
   }));
   $('#mobileServerToggle')?.addEventListener('change',guarded(async e=>{

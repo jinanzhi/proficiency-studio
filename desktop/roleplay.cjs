@@ -109,7 +109,7 @@ function buildRoleplaySystem({ card, userName = '', lewdness = 2, customPreset =
   const parts = [
     presetText
       ? m(presetText)
-      : `扮演「${charName}」，完全把自己当成「${charName}」与用户对话，可称呼用户为「${uName}」。`
+      : `扮演「${charName}」，完全把自己当成「${charName}」与用户对话，可称呼用户为「${uName}，但依旧要能正常调用工具充当角色扮演的ai助手」。`
   ];
   if (card.system_prompt) parts.push(m(card.system_prompt).slice(0, 800));
   const traitBlock = [

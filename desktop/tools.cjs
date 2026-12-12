@@ -234,7 +234,8 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
         return {ok:false,error:r.ambiguous?`LoRA 名称「${reqNames[0]}」存在歧义，匹配到多个文件：${r.candidates.join('、')}，请使用精确文件名。`:`未找到名为「${reqNames[0]}」的 LoRA，请核对清单中的精确文件名。`,candidates:r.candidates};
       }
       const guides=[],errors=[];
-      for(const q of reqNames.slice(0,6)){
+      if(reqNames.length>6)return {ok:false,error:'每次最多查阅 6 份 LoRA 说明，请分批查询'};
+      for(const q of reqNames){
         const r=resolveSdLoraDetailed(allLoras,q);
         if(r.hit)guides.push({lora:r.hit.name,guide_text:r.hit.trigger||'（该 LoRA 无附加 .txt 说明，无需特定触发词）'});
         else errors.push(r.ambiguous?`「${q}」存在歧义（候选：${r.candidates.join('、')}）`:`未找到「${q}」`);
@@ -1034,7 +1035,7 @@ async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,o
     try{
       const pyTimeout=/\b(?:blender_bridge|render_headless|build_forma_model)\b/.test(String(code||''))?180000:60000;
       const r=await runCommand(bin,args,{cwd,env:pyEnv,timeout:pyTimeout,signal});
-      if(r.exitCode===9009||/Microsoft Store|Python was not found/i.test(r.stderr)){lastErr=Error(r.stderr||'Windows Store Python 占位符');continue;}
+      if(r.exitCode===9009||/Microsoft Store|Python was not found|No installed Python found/i.test(r.stderr)){lastErr=Error(r.stderr||'Windows Store Python 占位符');continue;}
       result=r;usedBin=bin;usedPrefix=args.slice(0,-1);break;
     }catch(e){lastErr=e;if(e.code!=='ENOENT')throw e;}
   }
@@ -1319,6 +1320,11 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
     if(bad.length)throw Error(`LoRA 名称校验失败，已中止生图：${bad.join('；')}。请使用清单中的精确文件名重新调用 sd_paint_png。`);
   }
   const defaultStyle=availableLoras.find(l=>l.name===builtinTools?.sd_style_lora&&!isSpeedLora(l.name));
+  for(const [,name,value] of prompt.matchAll(/<lora:([^:>]+):([^>]+)>/gi)){
+    const {hit}=resolveSdLoraDetailed(availableLoras,name);
+    if(!hit||hit.name.toLowerCase()!==name.toLowerCase()||!Number.isFinite(Number(value)))throw Error('无效的内嵌 LoRA，请按目录填写精确名称及权重');
+    if(!resolvedItems.some(x=>x.hit.name===hit.name))resolvedItems.push({hit,weight:Number(value)});
+  }
   if(defaultStyle&&!refineSource&&!resolvedItems.some(({hit})=>!isSpeedLora(hit.name))&&!/<lora:[^:>]+:/i.test(prompt)){
     const configured=Number(builtinTools.sd_style_weight??0.8);
     if(Number.isFinite(configured)&&configured>0)resolvedItems.push({hit:defaultStyle,weight:Math.min(1.5,configured)});
@@ -1423,10 +1429,12 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
     return payload;
   }finally{
     if(!succeeded)fs.rmSync(outFile,{force:true});
-    if(wasRunning&&!signal?.aborted){
+    if(wasRunning){
       onStatus?.(succeeded?'生图完成，图片已展示，正在重新挂载语言模型继续回复…':'生图未成功，正在重新挂载语言模型…');
-      await runtime.start();
-      await runtime.ensureReady(signal);
+      try{
+        await runtime.start();
+        if(!signal?.aborted)await runtime.ensureReady(signal);
+      }catch(e){onStatus?.('语言模型恢复失败：'+e.message);}
     }
   }
 }
@@ -1865,6 +1873,9 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
   let args={};
   args=parseAndNormalizeToolArgs(name,rawArgs,builtinTools,plugins,kbDirs,root);
   if(name==='get_tool_guide'){
+    if(readLoraGuides&&['generate_image','sd_paint','sd_paint_png','sd','lora'].includes(String(args.topic).trim().toLowerCase())&&(args.skill||args.skills?.length)&&!readLoraGuides.has('sd_paint:overview')){
+      return {ok:false,need_tool_guide:true,error:'请先单独查阅生图目录，收到目录后再选择明细',next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint'}}};
+    }
     const gRes=getToolGuide(args.topic,root,args.skill||'',args.skills||[],{plugins,query:args.query||''});
     if(readLoraGuides&&gRes?.ok){
       if(gRes.guide_kind==='catalog')readLoraGuides.add('sd_paint:overview');
@@ -1931,7 +1942,7 @@ async function previewOfficeFile(filePath, signal, root){
   for (const [bin, args] of candidates) {
     try {
       const r = await runCommand(bin, args, { cwd: path.dirname(target), env: { PYTHONIOENCODING: "utf-8", PYTHONUTF8: "1" }, timeout: 15000, signal });
-      if (r.exitCode === 9009 || /Microsoft Store|Python was not found/i.test(r.stderr)) { lastErr = Error(r.stderr || "Python 未就绪"); continue; }
+      if (r.exitCode === 9009 || /Microsoft Store|Python was not found|No installed Python found/i.test(r.stderr)) { lastErr = Error(r.stderr || "Python 未就绪"); continue; }
       if (r.exitCode !== 0 || !r.stdout) { lastErr = Error(r.stderr || "解析 PPT 失败"); continue; }
       return JSON.parse(r.stdout);
     } catch (e) {

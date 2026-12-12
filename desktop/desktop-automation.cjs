@@ -124,7 +124,9 @@ function runPythonJson(root, scriptName, payload, { timeoutMs = 45000, signal } 
     let lastErr;
     for (const [bin, args] of candidates) {
       try {
-        return await tryOne(bin, args);
+        const result=await tryOne(bin,args);
+        if(bin==='py'&&/^No installed Python found!/i.test(result?.error||''))continue;
+        return result;
       } catch (e) {
         lastErr = e;
         if (e.code !== 'ENOENT') throw e;

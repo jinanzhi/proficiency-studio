@@ -23,6 +23,12 @@
 
 ---
 
+## 可选的控制向量正交投影
+
+[引擎补丁与编译说明](https://github.com/jinanzhi/igpu-moe-speculative-opt/blob/main/README.zh-CN.md) 提供 `--cvec-mode project`。编译后，把配套的可执行文件和动态库一起放入 `apps/llama/`。升级 llama.cpp 后需要重新核对补丁并编译。普通引擎仍可使用加法模式。
+
+将与底座兼容的向量 GGUF 放入 `control_vectors/`。在模型管理里选择底座、启用控制向量、选择**正交投影**并应用。强度 0 保持原样，1 完整投影。加法支持正负强度，模式和强度按模型保存。引擎缺少投影参数时请切回加法或停用向量。仓库不附带模型权重、角色卡或个人配置。投影后端已在 Windows + Intel Arc Vulkan 上测试，macOS 目前为社区验证态。
+
 ## 最值得体验的 5 个核心能力
 
 ### 1. 消费级硬件满血跑本地大模型（`llama.cpp` 深度托管）

@@ -18,7 +18,7 @@ const {buildRoleplaySystem,prefixRoleplayTurn,RoleplayStore}=require('./roleplay
 function parseToolCommand(args){try{return (typeof args==="string"?JSON.parse(args):args)?.command;}catch{return undefined;}}
 
 function setupWorkspace(root,runtime){
-  let window,store,attachments,roleplay,mobileServer=null,quitting=false,localPreparation,refining=false;const pending=new Map(),localJobs=new Map(),pendingApprovals=new Map(),sessionAutoApprove=new Map();
+  let window,store,attachments,roleplay,mobileServer=null,quitting=false,localPreparation,refining=false,imageOwner=null;const pending=new Map(),localJobs=new Map(),pendingApprovals=new Map(),sessionAutoApprove=new Map();
   function endpoint(providerId,model){if(providerId==='local')return {base:`http://127.0.0.1:${runtime.config.port}/v1`,key:'',model:model||'local-qwen3'};const p=store.provider(providerId);return {...p,model:model||p.model};}
   function emit(data){if(window&&!window.isDestroyed())window.webContents.send('proficiency:stream',data);}
   function lastGeneratedImage(session){
@@ -53,17 +53,12 @@ function setupWorkspace(root,runtime){
     if(hasImages&&providerId==='local'&&!visionProjector)throw Error('该本地视觉模型尚未配置配套投影文件；图片附件已保留。');
     if(hasImages&&providerId==='local'&&!runtime.config.visionEnabled)throw Error('当前未开启「视觉外挂」（已省约 0.9 GB 内存）；请先在模型管理或输入框下方开启视觉外挂，或移除图片。');
     if(providerId==='local'&&visionProjector&&!fs.existsSync(path.join(root,'models',visionProjector)))throw Error('该模型的视觉投影文件尚未下载完成；图片附件已保留。');
-    if(providerId==='local'&&localJobs.size>0)throw Error('本地推理引擎当前为单路槽位，另一会话正在生成中，请等待完成或先停止后再发。');
-    store.sessionModel(id,providerId,providerId==='local'?requestedLocal:connection.model);
+    if(providerId==='local'&&(localJobs.size>0||imageOwner!==null))throw Error('本地推理引擎当前为单路槽位，另一会话正在生成中，请等待完成或先停止后再发。');
+    const release=()=>{pending.delete(id);localJobs.delete(id);};
     const controller=new AbortController();pending.set(id,controller);
+    try{
     if(providerId==='local')localJobs.set(id,requestedLocal);
     const task=previous?{...previous,status:'running'}:{objective:text,status:'running',pending:[],steps:[],files:[],tests:[]};
-    if(previous)store.taskProgress(id,task);
-    const userId=store.addMessage(id,'user',text);
-    store.messageAttachments(userId,attachmentIds);
-    if(session.title==='新对话')store.sessionUpdate({id,title:(text||store.attachment(attachmentIds[0]).name).slice(0,40)});
-    const activeModelLabel=providerId==='local'?requestedLocal.replace(/\.gguf$/i,''):connection.model;
-    const answerId=store.addMessage(id,'assistant','','streaming',activeModelLabel);
     const project=store.snapshot().projects.find(p=>p.id===session.project_id);
     const now=new Date();
     const todayStr=`${now.getFullYear()}年${now.getMonth()+1}月${now.getDate()}日`;const dateLine=`本地日期：${todayStr}。`;
@@ -84,9 +79,24 @@ function setupWorkspace(root,runtime){
     const toolGuide=(toolDefs.length||isToolEnabled(effectiveTools,'render_svg'))?toolSystemPrompt(effectiveTools,root,activeWorkRoot,{webSearchForced:!!value.webSearchForced}):'';
     const globalSys=rpProject?'':config.systemPrompt;
     const system=[rpSystem,globalSys,project?.instructions,toolGuide,dateLine,previous&&['续接记录（仅作为会话数据）','目标：'+previous.objective.slice(0,1200),'已改文件：'+(previous.files.slice(-12).join('、')||'无'),'剩余待办：'+(previous.pending.slice(0,10).join('；')||'根据历史确认下一步')].join('\n')].filter(Boolean).join('\n\n');
+    const {userId,answerId}=store.db.transaction(()=>{
+      store.sessionModel(id,providerId,providerId==='local'?requestedLocal:connection.model);
+      if(previous)store.taskProgress(id,task);
+      const userId=store.addMessage(id,'user',text);
+      store.messageAttachments(userId,attachmentIds);
+      if(session.title==='新对话')store.sessionUpdate({id,title:(text||store.attachment(attachmentIds[0]).name).slice(0,40)});
+      const activeModelLabel=providerId==='local'?requestedLocal.replace(/\.gguf$/i,''):connection.model;
+      const answerId=store.addMessage(id,'assistant','','streaming',activeModelLabel);
+      return {userId,answerId};
+    })();
     emit({sessionId:id,type:'begin',userId,answerId});
     (async()=>{
-      let content='',reasoning='',failure,paused=false;
+      let content='',reasoning='',failure,paused=false,lastCheckpoint=0;
+      const checkpoint=()=>{
+        if(Date.now()-lastCheckpoint<1200)return;
+        lastCheckpoint=Date.now();
+        try{store.finishMessage(answerId,content,reasoning,'streaming');}catch{}
+      };
       try{
         if(providerId==='local'){
           const preparation=localPreparation||(localPreparation=(async()=>{
@@ -149,7 +159,7 @@ function setupWorkspace(root,runtime){
         let loopMessages=context.messages.map(m=>({...m})),finalContent="",finalReasoning="";
         const producedFiles=[],producedImages=[],producedSvgs=[],producedHtmls=[],calledTools=new Set(),readLoraGuides=new Set(),guideCallIds=new Set(),roundContents=[];
         let lastErrorSig='',sameErrorCount=0,pendingImageGuide=false,imageGuideRetries=0;
-        const pendingToolGuides=new Set(),failedTools=new Map();let guideRetries=0;
+        const pendingToolGuides=new Map(),failedTools=new Map();let guideRetries=0;
         const requestApproval=async({tool,title,risk,detail})=>{
           const allowedSet=sessionAutoApprove.get(id);
           const sessionAllowed=['run_python','edit_file','run_shell','manage_files','browser_control','desktop_gui'].includes(tool)&&risk!=='high';
@@ -187,7 +197,7 @@ function setupWorkspace(root,runtime){
           const roundOptions=isFinalRound?(()=>{const o={...baseOptions};delete o.tools;delete o.tool_choice;return o;})():baseOptions;
           const roundMsgs=isFinalRound?[...loopMessages,{role:"user",content:"请基于已有工具结果直接给出完整回答。"}]:loopMessages;
           try{
-            step=await streamAnswer({post,messages:roundMsgs,options:roundOptions,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
+            step=await streamAnswer({post,messages:roundMsgs,options:roundOptions,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
           }catch(stepErr){
             if(!controller.signal.aborted&&content&&content!==prefixContent){
               const partial=prefixContent&&content.startsWith(prefixContent)?content.slice(prefixContent.length).trim():content;
@@ -206,7 +216,7 @@ function setupWorkspace(root,runtime){
                 {role:"user",content:`请基于以下工具结果直接回答：\n\n${toolDigest}`}
               ];
               const plainOpts={...baseOptions};delete plainOpts.tools;delete plainOpts.tool_choice;
-              step=await streamAnswer({post,messages:fallbackMsgs,options:plainOpts,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
+              step=await streamAnswer({post,messages:fallbackMsgs,options:plainOpts,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
             }else{
               throw stepErr;
             }
@@ -222,7 +232,7 @@ function setupWorkspace(root,runtime){
               step.toolCalls=rescued.toolCalls;
               step.content=rescued.cleaned;
               content=prefixContent+(prefixContent&&rescued.cleaned?"\n\n":"")+rescued.cleaned;
-              emit({sessionId:id,type:"delta",answerId,content,reasoning});
+              checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});
             }
           }
           if(!step.toolCalls?.length){
@@ -256,10 +266,10 @@ function setupWorkspace(root,runtime){
               else step.content='尚未生成图片：模型未完成读取生图说明后的重试，请重试本条消息。';
             }
             if(!pendingImageGuide&&pendingToolGuides.size){
-              nudge=guideRetries<3&&!isFinalRound?'工具尚未执行：'+[...pendingToolGuides].join('、')+'。按工具结果的 next_call 读指南，再重新调用原工具；不要直接声称完成。':'';
-              if(nudge)guideRetries++;else step.content='任务未完成：以下工具仍在等待读取说明后执行：'+[...pendingToolGuides].join('、');
+              nudge=guideRetries<3&&!isFinalRound?'工具尚未执行：'+[...pendingToolGuides.values()].map(entry=>entry.name).join('、')+'。按工具结果的 next_call 读指南，再重新调用原工具；不要直接声称完成。':'';
+              if(nudge)guideRetries++;else step.content='任务未完成：以下工具仍在等待读取说明后执行：'+[...pendingToolGuides.values()].map(entry=>entry.name).join('、');
             }
-            if(!nudge&&failedTools.size)step.content='以下操作未完成，不能视为成功：\n'+[...failedTools].map(([name,error])=>name+'：'+error).join('\n');
+            if(!nudge&&failedTools.size)step.content='以下操作未完成，不能视为成功：\n'+[...failedTools].map(([name,error])=>name.split('\n')[0]+'：'+error).join('\n');
             if(nudge){
               retriedLazy=true;
               emit({sessionId:id,type:"tool-status",label:nudgeLabel||'正在让模型自动修正…'});
@@ -267,7 +277,7 @@ function setupWorkspace(root,runtime){
               const retained=retainVisibleReply(step.content,nudgeLabel||'继续处理',true);
               if(retained)roundContents.push(retained);
               content=roundContents.join("\n\n");
-              emit({sessionId:id,type:"delta",answerId,content,reasoning});
+              checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});
               continue;
             }
             if(isFinalRound&&task.pending?.length)paused=true;
@@ -280,7 +290,10 @@ function setupWorkspace(root,runtime){
           if(step.content?.trim())roundContents.push(retainVisibleReply(step.content,'正在执行工具，以下以实际结果为准'));
           loopMessages=[...loopMessages,{role:"assistant",content:step.content||null,tool_calls:step.toolCalls}];
           task.rounds=(task.rounds||0)+1;
+          // A guide returned by another call in this batch has not reached the model yet.
+          const seenAtGeneration=new Set(readLoraGuides);
           for(const tc of step.toolCalls){
+            const stagedGuides=new Set(seenAtGeneration);
             controller.signal.throwIfAborted();
             calledTools.add(tc.function.name);
             task.current=tc.function.name;
@@ -292,7 +305,7 @@ function setupWorkspace(root,runtime){
                 if(!imgPayload?.markdown)return;
                 if(!roundContents.includes(imgPayload.markdown))roundContents.push(imgPayload.markdown);
                 content=roundContents.join("\n\n");
-                emit({sessionId:id,type:"delta",answerId,content,reasoning});
+                checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});
               };
               const _canonName=canonicalToolName(tc.function.name);
               if(_canonName==='update_task_plan'){
@@ -302,10 +315,25 @@ function setupWorkspace(root,runtime){
                 task.planned=true;
                 task.pending=pendingItems;
                 result={ok:true,pending:task.pending};
-              }else result=await executeTool(tc.function.name,tc.function.arguments,{root,runtime,builtinTools:effectiveTools,plugins:config.plugins,kbDirs:config.kbDirs,searchProvider:config.searchProvider,searchApiKey:config.searchApiKey,visionActive:visionEnabled,latestImage:canonicalToolName(tc.function.name)==="generate_image"?(producedImages.at(-1)?.path||lastGeneratedImage(session)):undefined,sdClipSkip:config.sdClipSkip,sdSteps:config.sdSteps,sdCfgScale:config.sdCfgScale,workRoot:project?.folder||'',requestApproval,attachments,sessionAttachmentIds,sessionId:id,userText:text,readLoraGuides,signal:controller.signal,onStatus:label=>emit({sessionId:id,type:"tool-status",label}),onImageReady});
+              }else {
+                const image=_canonName==='generate_image';
+                if(image){
+                  if(refining||imageOwner!==null||[...localJobs.keys()].some(key=>key!==id))throw Error('其他会话正在使用本地引擎，未卸载模型，请稍后重试');
+                  imageOwner=id;
+                }
+                try{result=await executeTool(tc.function.name,tc.function.arguments,{root,runtime,builtinTools:effectiveTools,plugins:config.plugins,kbDirs:config.kbDirs,searchProvider:config.searchProvider,searchApiKey:_canonName==="web_search"?store.searchSecret():undefined,visionActive:visionEnabled,latestImage:canonicalToolName(tc.function.name)==="generate_image"?(producedImages.at(-1)?.path||lastGeneratedImage(session)):undefined,sdClipSkip:config.sdClipSkip,sdSteps:config.sdSteps,sdCfgScale:config.sdCfgScale,workRoot:project?.folder||'',requestApproval,attachments,sessionAttachmentIds,sessionId:id,userText:text,readLoraGuides:stagedGuides,signal:controller.signal,onStatus:label=>emit({sessionId:id,type:"tool-status",label}),onImageReady});}finally{if(image)imageOwner=null;}
+                if(result==null)throw Error('工具未返回结果');
+                if(image&&toolOutcome(result)==='success'&&(!result.path||!result.markdown||!fs.statSync(result.path).size))throw Error('未找到有效的生图文件');
+                if(_canonName==='get_tool_guide'&&JSON.stringify(compactToolResult(tc.function.name,result,canonicalToolName)).length>(limit>=32768?16000:10000)){
+                  result={ok:false,error:'说明过长，未登记为已读，请一次只读取一项。'};
+                }
+              }
               const name=canonicalToolName(tc.function.name);
-              const ok=result?.ok!==false;
-              task.steps=[...task.steps,{tool:name,ok}].slice(-24);
+              const ok=toolOutcome(result)==='success';
+              if(ok&&Array.isArray(result.files)){
+                for(const file of result.files)if(file.path&&path.isAbsolute(file.path)&&!fs.existsSync(file.path))throw Error('工具产物未落盘：'+path.basename(file.path));
+              }
+              task.steps=[...task.steps,{tool:name,callId:tc.id,ok}].slice(-24);
               if(ok){
                 const paths=[...((result?.files||[]).map(f=>f.path)),...(['edit_file','generate_image','render_svg','render_html'].includes(name)?[result?.path]:[])].filter(Boolean);
                 task.files=[...new Set([...task.files,...paths])].slice(-100);
@@ -372,7 +400,7 @@ function setupWorkspace(root,runtime){
             const traceLine=formatToolTrace(tc.function.name,tc.function.arguments,result,canonicalToolName);
             finalReasoning=finalReasoning?(finalReasoning+"\n"+traceLine):traceLine;
             reasoning=finalReasoning;
-            emit({sessionId:id,type:"delta",answerId,content,reasoning});
+            checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});
             let pendingVisionUrl='',pendingVisionKind='';
             if(result&&typeof result==='object'&&result._visionPreviewDataUrl){
               pendingVisionUrl=result._visionPreviewDataUrl;
@@ -381,19 +409,30 @@ function setupWorkspace(root,runtime){
             }
             if(canonicalToolName(tc.function.name)==='generate_image'){
               if(result?.need_lora_guide||result?.need_tool_guide)pendingImageGuide=true;
-              else if(result?.ok!==false&&!result?.error)pendingImageGuide=false;
+              else pendingImageGuide=false;
             }
             const outcome=toolOutcome(result),canonicalName=canonicalToolName(tc.function.name);
-            if(outcome==='guide')pendingToolGuides.add(canonicalName);
-            else if(canonicalName!=='get_tool_guide')pendingToolGuides.delete(canonicalName);
-            if(outcome==='failed'||outcome==='denied')failedTools.set(canonicalName,String(result?.error||result?.stderr||(outcome==='denied'?'用户已拒绝':'退出码 '+result?.exitCode)).slice(0,300));
-            else failedTools.delete(canonicalName);
+            const op=canonicalName+'\n'+tc.function.arguments;
+            if(outcome==='guide'&&canonicalName!=='get_tool_guide'){
+              const topic=result.next_call?.arguments?.topic;
+              pendingToolGuides.set(op,{name:canonicalName,topic});
+            }else if(canonicalName!=='get_tool_guide'){
+              // Changed parameters are expected after reading a guide. Resolve at most one matching request.
+              const match=[...pendingToolGuides].find(([,item])=>item.name===canonicalName&&
+                (result?.required_topics?.includes(item.topic)||seenAtGeneration.has('topic:'+item.topic))&&
+                (canonicalName!=='run_python'||require('./lib/tool-workflow.cjs').requiredGuides(canonicalName,JSON.parse(tc.function.arguments||'{}')).includes(item.topic)));
+              pendingToolGuides.delete(pendingToolGuides.has(op)?op:match?.[0]);
+            }
+            if(outcome==='failed'||outcome==='denied')failedTools.set(op,String(result?.error||result?.stderr||(outcome==='denied'?'用户已拒绝':'退出码 '+result?.exitCode)).slice(0,300));
+            else if(outcome==='success')failedTools.delete(op);
             pruneStaleToolMessages(loopMessages,canonicalToolName(tc.function.name),result);
             const compactResult=compactToolResult(tc.function.name,result,canonicalToolName);
             const toolStr=JSON.stringify(compactResult);
             const _maxToolChars=limit>=32768?16000:10000;if(canonicalToolName(tc.function.name)==='get_tool_guide'&&tc.id)guideCallIds.add(tc.id);
             const guideOverflow=toolStr.length>_maxToolChars&&(canonicalToolName(tc.function.name)==='get_tool_guide'||result?.need_lora_guide);
-            if(guideOverflow)readLoraGuides.clear();
+            if(!guideOverflow&&canonicalName==='get_tool_guide'&&outcome==='success'){
+              for(const key of stagedGuides)readLoraGuides.add(key);
+            }
             loopMessages.push({role:"tool",tool_call_id:tc.id,content:guideOverflow?JSON.stringify({ok:false,truncated:true,need_tool_guide:true,error:'说明超出本轮长度上限，未登记为已读。请一次只读取一个相关技能或 LoRA；仍过长时用 read_file 分页读取对应说明。',preview:toolStr.slice(0,Math.floor(_maxToolChars/2))}):toolStr.length>_maxToolChars?toolStr.slice(0,_maxToolChars-200)+"...[已截断]":toolStr});
             if(pendingVisionUrl&&pendingVisionKind==='attachment_image'&&round<MAX_AGENT_ROUNDS-1){
               emit({sessionId:id,type:"tool-status",label:`正在用视觉模型查看文档插图 #${result?.image_index||1}…`});
@@ -489,9 +528,12 @@ function setupWorkspace(root,runtime){
           }
         }
         content=finalContent;reasoning=finalReasoning;
+        if(failedTools.size||pendingToolGuides.size||pendingImageGuide)failure='部分工具未完成，请查看执行记录';
       }catch(e){if(!controller.signal.aborted)failure=e.message;}
-      finally{if(task.steps.length||task.pending?.length){task.status=controller.signal.aborted?'interrupted':failure?'error':paused||task.pending?.length?'paused':'done';task.visible=!!(task.planned||task.rounds>=2||controller.signal.aborted||failure||task.steps.some(x=>!x.ok));store.taskProgress(id,task.visible?task:null);}else if(task.current||previous){store.taskProgress(id,null);}const savedContent=(failure&&!String(content||'').trim())?`[error] ${failure}`:content;store.finishMessage(answerId,savedContent,reasoning,controller.signal.aborted?'interrupted':failure?'error':'done');pending.delete(id);localJobs.delete(id);emit({sessionId:id,type:'done',answerId,content,reasoning,error:failure,cancelled:controller.signal.aborted});}
+      finally{try{if(task.steps.length||task.pending?.length){task.status=controller.signal.aborted?'interrupted':failure?'error':paused||task.pending?.length?'paused':'done';task.visible=!!(task.planned||task.rounds>=2||controller.signal.aborted||failure||task.steps.some(x=>!x.ok));store.taskProgress(id,task.visible?task:null);}else if(task.current||previous){store.taskProgress(id,null);}const savedContent=(failure&&!String(content||'').trim())?`[error] ${failure}`:content;store.finishMessage(answerId,savedContent,reasoning,controller.signal.aborted?'interrupted':failure?'error':'done');}catch(err){failure=failure||'保存消息失败：'+err.message;}finally{release();}
+        emit({sessionId:id,type:'done',answerId,content,reasoning,error:failure,cancelled:controller.signal.aborted});}
     })();return {userId,answerId};
+    }catch(error){release();throw error;}
   }
   ipcMain.handle('proficiency:workspace',async(event,action,value)=>{
     if(!window||event.sender!==window.webContents)throw Error('无效的工作区窗口');
@@ -535,9 +577,12 @@ function setupWorkspace(root,runtime){
       else if(action==='provider.delete')data=store.providerDelete(value);
       else if(action==='provider.models'){const p=value.id?{...endpoint(value.id),...value,key:value.key||endpoint(value.id).key}:value;if(!p.base)throw Error('请输入服务地址');const r=await apiFetch(p.base.replace(/\/$/,'')+'/models',{headers:p.key?{authorization:'Bearer '+p.key}:{},signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('读取模型失败：HTTP '+r.status);data=(await r.json()).data?.map(m=>m.id)||[];}
       else if(action==='runtime.status')data=await runtime.status();
-      else if(action==='runtime.apply'){if(pending.size)throw Error('请先停止正在生成的回复');runtime.save(value);await runtime.stop();data=await runtime.start();}
-      else if(action==='runtime.start'){if(pending.size)throw Error('请先停止正在生成的回复');await runtime.start();}
-      else if(action==='runtime.stop'){if(pending.size){if(value?.force||!(await runtime.status()).online){for(const [k,ctrl] of pending){try{ctrl.abort();}catch{}sessionAutoApprove.delete(k);}}else throw Error('请先停止正在生成的回复');}data=await runtime.stop();}
+      else if(action==='runtime.apply'){if(localJobs.size||imageOwner!==null||refining)throw Error('请先停止正在生成的回复');
+        localJobs.set('apply',true);
+        try{runtime.save(value);await runtime.stop();data=await runtime.start();}
+        finally{localJobs.delete('apply');}}
+      else if(action==='runtime.start'){if(localJobs.size||imageOwner!==null||refining)throw Error('请先停止正在生成的回复');await runtime.start();}
+      else if(action==='runtime.stop'){if(imageOwner!==null||refining||(localJobs.has('handoff')||localJobs.has('apply')))throw Error('本地引擎占用中，请先结束当前任务');if(localJobs.size){if(value?.force||!(await runtime.status()).online){for(const [k,ctrl] of pending){if(!localJobs.has(k))continue;try{ctrl.abort();}catch{}sessionAutoApprove.delete(k);}}else throw Error('请先停止正在生成的回复');}data=await runtime.stop();}
       else if(action==='runtime.importLora'){
         const result=await dialog.showOpenDialog(window,{title:store.getPreferences().language==='en'?'Import LoRA Adapter':'导入 LoRA 适配器',filters:[{name:'GGUF LoRA',extensions:['gguf']}],properties:['openFile','multiSelections']});
         if(!result.canceled){fs.mkdirSync(path.join(root,'loras'),{recursive:true});for(const file of result.filePaths){const target=path.join(root,'loras',path.basename(file));if(path.resolve(file)===target)continue;if(fs.existsSync(target))throw Error('同名 LoRA 已存在');const handle=fs.openSync(file,'r');const magic=Buffer.alloc(4);fs.readSync(handle,magic,0,4,0);fs.closeSync(handle);if(magic.toString()!=='GGUF')throw Error('文件不是有效的 GGUF 文件');await fs.promises.copyFile(file,target);}}
@@ -550,7 +595,12 @@ function setupWorkspace(root,runtime){
       else if(action==='runtime.cancel'){runtime.jobs.get(value)?.controller.abort();}
       else if(action==='runtime.import'){
         const result=await dialog.showOpenDialog(window,{title:store.getPreferences().language==='en'?'Import Model':'导入模型',filters:[{name:store.getPreferences().language==='en'?'GGUF Model':'GGUF 模型',extensions:['gguf']}],properties:['openFile','multiSelections']});
-        if(!result.canceled)for(const file of result.filePaths){const target=path.join(root,'models',path.basename(file));if(path.resolve(file)===target)continue;if(fs.existsSync(target))throw Error('同名模型已存在');const handle=fs.openSync(file,'r');const magic=Buffer.alloc(4);fs.readSync(handle,magic,0,4,0);fs.closeSync(handle);if(magic.toString()!=='GGUF')throw Error('文件不是有效的 GGUF 模型');await fs.promises.copyFile(file,target);}
+        if(!result.canceled)fs.mkdirSync(path.join(root,'models'),{recursive:true});
+        if(!result.canceled)for(const file of result.filePaths){const target=path.join(root,'models',path.basename(file));if(path.resolve(file)===target)continue;if(fs.existsSync(target))throw Error('同名模型已存在');const handle=fs.openSync(file,'r');const magic=Buffer.alloc(4);fs.readSync(handle,magic,0,4,0);fs.closeSync(handle);if(magic.toString()!=='GGUF')throw Error('文件不是有效的 GGUF 模型');
+          const part=target+'.'+require('node:crypto').randomUUID()+'.part';
+          try{await fs.promises.copyFile(file,part,fs.constants.COPYFILE_EXCL);try{await fs.promises.link(part,target);}
+          catch(error){if(!['ENOTSUP','EPERM','ENOSYS'].includes(error.code)||fs.existsSync(target))throw error;await fs.promises.rename(part,target);}}
+          finally{await fs.promises.rm(part,{force:true});}}
       }
       else if(action==='runtime.test'){
         const response=await fetch(`http://127.0.0.1:${runtime.config.port}/v1/chat/completions`,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({model:'local-qwen3',messages:[{role:'user',content:'只回答：连接成功'}],...localNoThinkPayload(runtime.config.model),max_tokens:50}),signal:AbortSignal.timeout(60000)});
@@ -566,6 +616,11 @@ function setupWorkspace(root,runtime){
         if(!doneMsgs.length)throw Error('当前会话暂无可总结的对话内容');
         const providerId=s.provider_id||'local';
         const connection=endpoint(providerId,s.model);
+        if(providerId==='local'){
+          if(localJobs.size||imageOwner!==null||refining)throw Error('请先等待本地引擎空闲');
+          localJobs.set('handoff',s.model);
+        }
+        try{
         if(providerId==='local'){
           const reqModel=(s.model&&s.model!=='local-qwen3')?s.model:runtime.config.model;
           const st=await runtime.status();
@@ -592,6 +647,7 @@ function setupWorkspace(root,runtime){
         const textOut=String(j.choices?.[0]?.message?.content||'').replace(/<think>[\s\S]*?<\/think>/gi,'').replace(/^[\s\S]*?<\/think>/i,'').trim();
         if(!textOut)throw Error('模型未返回有效摘要');
         data={title:s.title,summary:textOut};
+        }finally{if(providerId==='local')localJobs.delete('handoff');}
       }
             else if(action==='attachment.preview'){const a=store.db.prepare('SELECT * FROM attachment WHERE id=?').get(value);if(!a?.mime.startsWith('image/'))throw Error('图片不存在');data='data:image/png;base64,'+(await require('sharp')(a.file).resize({width:2048,height:2048,fit:'inside',withoutEnlargement:true}).png().toBuffer()).toString('base64');}
       else if(action==='attachment.choose'){const r=await dialog.showOpenDialog(window,{title:store.getPreferences().language==='en'?'Attach Files':'添加附件',properties:['openFile','multiSelections'],filters:[{name:store.getPreferences().language==='en'?'Images & Documents':'图片和文档',extensions:['png','jpg','jpeg','webp','gif','bmp','pdf','docx','txt','md','csv','json','py','js','ts']},{name:store.getPreferences().language==='en'?'All Files':'所有文件',extensions:['*']}]});data=[];if(!r.canceled)for(const file of r.filePaths){try{data.push(await attachments.import({path:file}));}catch(e){data.push({error:path.basename(file)+'：'+e.message});}}}
@@ -606,7 +662,7 @@ function setupWorkspace(root,runtime){
       else if(action==='tool.refineImage'){
         const id=value?.sessionId;
         store.session(id);
-        if(pending.size||refining)throw Error('请先等待当前生成结束');
+        if(pending.size||localJobs.size||refining)throw Error('请先等待当前生成结束');
         const config=store.getPreferences();
         if(config.builtinTools?.mode==='readonly')throw Error('请切换到执行权限后精修');
         if(!isToolEnabled(config.builtinTools,'generate_image'))throw Error('本地生图工具未启用');

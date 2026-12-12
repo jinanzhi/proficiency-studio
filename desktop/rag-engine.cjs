@@ -11,6 +11,16 @@ const IGNORE_DIRS = new Set(['node_modules', '.git', '.venv', 'venv', '__pycache
 let embProc = null;
 let embModelPath = '';
 let embReadyPromise = null;
+// A caller may stop waiting without cancelling another caller's server startup.
+function waitReady(ready,signal){
+  if(!signal)return ready;
+  if(signal.aborted)return Promise.resolve(null);
+  return new Promise((resolve,reject)=>{
+    const abort=()=>resolve(null);
+    signal.addEventListener('abort',abort,{once:true});
+    ready.then(resolve,reject).finally(()=>signal.removeEventListener('abort',abort));
+  });
+}
 let embIdleTimer = null;
 let rerankProc = null;
 let rerankModelPath = '';
@@ -89,7 +99,7 @@ async function ensureRerankerServer(root, signal) {
   if (!bin || !model) return null;
   if (rerankProc && rerankModelPath === model && rerankReadyPromise) {
     touchRerankTimer();
-    return rerankReadyPromise;
+    return waitReady(rerankReadyPromise,signal);
   }
   if (rerankProc && rerankModelPath !== model) stopRerankerServer();
   rerankModelPath = model;
@@ -107,22 +117,23 @@ async function ensureRerankerServer(root, signal) {
   rerankReadyPromise = (async () => {
     const child = spawn(bin, args, { cwd: path.dirname(bin), windowsHide: true, stdio: 'ignore' });
     rerankProc = child;
+    child.once('error',()=>{ if (rerankProc===child) stopRerankerServer(); });
     child.on('exit', () => {
       if (rerankProc === child) { rerankProc = null; rerankReadyPromise = null; }
     });
     const deadline = Date.now() + 25000;
     while (Date.now() < deadline) {
-      if (signal?.aborted || rerankProc !== child) return null;
+      if (rerankProc !== child) return null;
       try {
         const r = await fetch(`http://127.0.0.1:${RERANK_PORT}/health`, { signal: AbortSignal.timeout(1200) });
         if (r.ok) { touchRerankTimer(); return `http://127.0.0.1:${RERANK_PORT}`; }
       } catch {}
       await new Promise(res => setTimeout(res, 350));
     }
-    stopRerankerServer();
+    if(rerankProc===child)stopRerankerServer();
     return null;
-  })();
-  return rerankReadyPromise;
+  })().catch(()=>null);
+  return waitReady(rerankReadyPromise,signal);
 }
 
 async function rerankTexts(root, query, docs, { topN = 5, signal } = {}) {
@@ -140,7 +151,7 @@ async function rerankTexts(root, query, docs, { topN = 5, signal } = {}) {
         documents: docs.map(d => String(d || '').slice(0, 1400)),
         top_n: Math.max(1, Math.min(docs.length, topN))
       }),
-      signal: signal || AbortSignal.timeout(25000)
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(25000)]) : AbortSignal.timeout(25000)
     });
     if (!r.ok) return null;
     const data = await r.json();
@@ -183,7 +194,7 @@ async function ensureEmbeddingServer(root, signal) {
 
   if (embProc && embModelPath === model && embReadyPromise) {
     touchIdleTimer();
-    return embReadyPromise;
+    return waitReady(embReadyPromise,signal);
   }
   if (embProc && embModelPath !== model) stopEmbeddingServer();
 
@@ -204,6 +215,7 @@ async function ensureEmbeddingServer(root, signal) {
   embReadyPromise = (async () => {
     const child = spawn(bin, args, { cwd: path.dirname(bin), windowsHide: true, stdio: 'ignore' });
     embProc = child;
+    child.once('error',()=>{ if (embProc===child) stopEmbeddingServer(); });
     child.on('exit', () => {
       if (embProc === child) {
         embProc = null;
@@ -212,7 +224,7 @@ async function ensureEmbeddingServer(root, signal) {
     });
     const deadline = Date.now() + 25000;
     while (Date.now() < deadline) {
-      if (signal?.aborted || embProc !== child) return null;
+      if (embProc !== child) return null;
       try {
         const r = await fetch(`http://127.0.0.1:${EMB_PORT}/health`, { signal: AbortSignal.timeout(1200) });
         if (r.ok) {
@@ -222,11 +234,11 @@ async function ensureEmbeddingServer(root, signal) {
       } catch {}
       await new Promise(res => setTimeout(res, 350));
     }
-    stopEmbeddingServer();
+    if(embProc===child)stopEmbeddingServer();
     return null;
-  })();
+  })().catch(()=>null);
 
-  return embReadyPromise;
+  return waitReady(embReadyPromise,signal);
 }
 
 async function embedTexts(root, texts, signal, { role = '' } = {}) {
@@ -245,13 +257,14 @@ async function embedTexts(root, texts, signal, { role = '' } = {}) {
   const out = [];
   const batchSize = 16;
   for (let i = 0; i < texts.length; i += batchSize) {
+    signal?.throwIfAborted();
     const batch = texts.slice(i, i + batchSize).map((t, j) => formatItem(t, i + j));
     try {
       const r = await fetch(`${baseUrl}/v1/embeddings`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model: 'local-embedding', input: batch }),
-        signal: signal || AbortSignal.timeout(20000)
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20000)]) : AbortSignal.timeout(20000)
       });
       if (!r.ok) return null;
       const data = await r.json();
@@ -319,7 +332,7 @@ function scoreBm25(query, chunks) {
     }
     return score;
   });
-  const maxS = Math.max(...rawScores, 0);
+  const maxS = rawScores.reduce((max,s)=>Math.max(max,s),0);
   return maxS > 0 ? rawScores.map(v => v / maxS) : rawScores;
 }
 
@@ -459,7 +472,7 @@ async function searchKnowledgeBase(root, rawDirs, query, { queries, topK = 5, si
   const q = uniqQ.join(' ');
 
   const files = collectKbFiles(dirs);
-  if (!files.length) return { ok: true, mode: 'empty', query: q, matches: [], hint: '配置的知识库目录中未找到可读文本文件（支持 md/txt/代码/csv/json 等）' };
+
 
   const indexDir = path.join(root, 'data');
   const indexFile = path.join(indexDir, 'kb_index.json');
@@ -469,7 +482,7 @@ async function searchKnowledgeBase(root, rawDirs, query, { queries, topK = 5, si
   } catch { cache = { model: '', files: {} }; }
 
   const activeModel = findEmbeddingModel(root) ? path.basename(findEmbeddingModel(root)) : '';
-  if (cache.model !== activeModel) cache = { model: activeModel, files: {} };
+  if (cache.model !== activeModel || cache.version!==2) cache = { version:2, model: activeModel, files: {} };
 
   const alivePaths = new Set(files.map(f => f.path));
   let dirty = false;
@@ -480,15 +493,16 @@ async function searchKnowledgeBase(root, rawDirs, query, { queries, topK = 5, si
   const toIndex = [];
   for (const f of files) {
     const prev = cache.files[f.path];
-    if (!prev || prev.mtimeMs !== f.mtimeMs || prev.size !== f.size) toIndex.push(f);
+    if (!prev || prev.mtimeMs !== f.mtimeMs || prev.size !== f.size || (activeModel && prev.chunks?.length && prev.vectors?.length!==prev.chunks.length)) toIndex.push(f);
   }
 
   if (toIndex.length) {
     onStatus?.(`正在增量更新本地知识库索引（${toIndex.length} 个文件）…`);
     for (const f of toIndex) {
+      signal?.throwIfAborted();
       let raw = '';
       try { raw = fs.readFileSync(f.path, 'utf8'); } catch { continue; }
-      const chunks = splitChunks(raw, 480, 60).slice(0, 80);
+      const chunks = splitChunks(raw, 480, 60);
       let vectors = null;
       if (activeModel && chunks.length) {
         const embs = await embedTexts(root, chunks, signal, { role: 'doc' });
@@ -497,14 +511,16 @@ async function searchKnowledgeBase(root, rawDirs, query, { queries, topK = 5, si
       cache.files[f.path] = { name: f.name, mtimeMs: f.mtimeMs, size: f.size, chunks, vectors };
       dirty = true;
     }
-    if (dirty && !readonly) {
+  }
+  signal?.throwIfAborted();
+  if (dirty && !readonly) {
       try {
         fs.mkdirSync(indexDir, { recursive: true });
         fs.writeFileSync(indexFile, JSON.stringify(cache), 'utf8');
       } catch {}
-    }
   }
 
+  if (!files.length) return { ok: true, mode: 'empty', query: q, matches: [], hint: '配置的知识库目录中未找到可读文本文件（支持 md/txt/代码/csv/json 等）' };
   const allChunks = [];
   for (const [filePath, entry] of Object.entries(cache.files)) {
     const list = entry.chunks || [];

@@ -23,6 +23,12 @@ Most local AI apps force a trade-off: either a thin chat wrapper that can't prod
 
 ---
 
+## Optional control-vector projection
+
+The [Vulkan engine patch and build guide](https://github.com/jinanzhi/igpu-moe-speculative-opt#vulkan-orthogonal-projection) adds `--cvec-mode project`. Build the patched engine, then place the **entire matching binary set** in `apps/llama/`. Reapply the patches and rebuild after upgrading llama.cpp. Stock engines can continue using additive mode.
+
+Place a compatible vector GGUF in `control_vectors/`. Under Models, select the base model, enable the vector, choose **Projection** and apply. The coefficient ranges from 0 (unchanged) to 1 (full projection). Additive strength supports signed values. The mode and strength are saved per model. If the server lacks the projection flag, select Add or disable the vector. No model weights, character cards or local settings are included. The patched backend has been tested on Windows with Intel Arc Vulkan. macOS remains community-verified.
+
 ## 5 Highlights Worth Trying First
 
 ### 1. Consumer-Grade Local LLM Orchestration (`llama.cpp`)

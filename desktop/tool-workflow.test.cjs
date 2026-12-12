@@ -27,3 +27,12 @@ test('outcome and trace do not mistake failure, refusal or prerequisite for succ
  assert.match(formatToolTrace('run_python',{}, {exitCode:2}),/失败/);
  assert.match(formatToolTrace('run_python',{}, {ok:false,need_tool_guide:true}),/尚未执行/);
 });
+
+test('Python routing ignores literals and recognizes CAD and raw Office modules',()=>{
+  const routes=code=>requiredGuides('run_python',{code});
+  assert.deepEqual(routes('print("import office_kit") # import audio_kit'),[]);
+  assert.deepEqual(routes('import docx, openpyxl, pptx'),['office']);
+  assert.deepEqual(routes('from creative_kit import build_forma_model'),['cad_3d']);
+  assert.deepEqual(routes('import creative_kit as kit\nkit.check_godot_project(".")'),['godot']);
+  assert.equal(toolOutcome(undefined),'failed');
+});
