@@ -136,8 +136,8 @@ function runPythonJson(root, scriptName, payload, { timeoutMs = 45000, signal } 
   })();
 }
 
-async function execBrowserControl(root, args = {}, { requestApproval, onStatus, signal, readonly = false } = {}) {
-  const stateFile = root ? path.join(root, 'data', 'tool_outputs', 'browser_last_snapshot.json') : '';
+async function execBrowserControl(root, args = {}, { sessionId, requestApproval, onStatus, signal, readonly = false } = {}) {
+  const stateFile = root ? path.join(root, 'data', 'tool_outputs', ...(sessionId?['sessions',sessionId]:[]), 'browser_last_snapshot.json') : '';
   const profileDir = root ? path.join(root, 'data', 'browser_profile') : '';
   const riskInfo = classifyBrowserAction(args, { stateFile });
   if (readonly && riskInfo.needsApproval) throw Error('只读模式禁止修改或点击浏览器页面');

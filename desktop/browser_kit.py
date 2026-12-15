@@ -95,7 +95,29 @@ SNAPSHOT_JS = r"""
 """
 
 
+session_downloads = []
+
+
+def save_session_download(download, state_file):
+    import tempfile
+    folder = os.path.join(os.path.dirname(state_file), "downloads")
+    os.makedirs(folder, exist_ok=True)
+    suffix = os.path.splitext(os.path.basename(download.suggested_filename))[1]
+    if not suffix[1:].isalnum() or len(suffix) > 12:
+        suffix = ".bin"
+    fd, target = tempfile.mkstemp(prefix="download_", suffix=suffix, dir=folder)
+    os.close(fd)
+    try:
+        download.save_as(target)
+        session_downloads.append({"name": os.path.basename(target), "path": target})
+    except Exception:
+        os.unlink(target)
+        raise
+
+
 def out(obj):
+    if session_downloads:
+        obj["downloads"] = session_downloads
     sys.stdout.write(json.dumps(obj, ensure_ascii=False))
     sys.stdout.flush()
 
@@ -149,6 +171,7 @@ def launch_browser(cdp_url, profile_dir, start_url=""):
         exe,
         f"--remote-debugging-port={port}",
         f"--user-data-dir={profile_dir}",
+        "--disk-cache-size=67108864",
         "--no-first-run",
         "--no-default-browser-check",
     ]
@@ -330,6 +353,12 @@ def main():
 
                 page = pick_page(browser, payload.get("tab_index"))
 
+                def watch_downloads(target):
+                    if state_file:
+                        target.on("download", lambda download: save_session_download(download, state_file))
+
+                watch_downloads(page)
+
                 if action == "open":
                     url = str(payload.get("url") or "").strip()
                     if not url:
@@ -339,6 +368,7 @@ def main():
                         url = "https://" + url
                     if payload.get("new_tab"):
                         page = browser.contexts[0].new_page()
+                        watch_downloads(page)
                     page.bring_to_front()
                     page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     page.wait_for_timeout(800)

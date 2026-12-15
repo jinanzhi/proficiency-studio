@@ -178,7 +178,7 @@ function runShellProcess(command, cwd, timeoutMs, signal, readonly) {
   });
 }
 
-async function execRunShell(root, args, { workRoot, requestApproval, onStatus, signal, readonly = false } = {}) {
+async function execRunShell(root, args, { sessionId, workRoot, requestApproval, onStatus, signal, readonly = false } = {}) {
   const baseRoot = resolveWorkRoot(root, workRoot);
   const command = String(args?.command || '').trim();
   const classification = classifyShellCommand(command);
@@ -208,7 +208,7 @@ async function execRunShell(root, args, { workRoot, requestApproval, onStatus, s
   onStatus?.(`正在执行命令：${command.slice(0, 48)}…`);
   signal?.throwIfAborted();
   const res = await runShellProcess(command, cwdInfo.resolved, timeoutSec * 1000, signal, classification.level === 'readonly');
-  const logDir = readonly ? undefined : path.join(root, 'data', 'tool_outputs', 'shell_logs');
+  const logDir = readonly ? undefined : path.join(root, 'data', 'tool_outputs', ...(sessionId?['sessions',sessionId]:[]), 'shell_logs');
   const out = truncateOutput(res.stdout.trim(), { logDir });
   const err = truncateOutput(res.stderr.trim(), { headChars: 600, tailChars: 1200, logDir });
   return {

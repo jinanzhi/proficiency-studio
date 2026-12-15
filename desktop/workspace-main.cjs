@@ -82,7 +82,8 @@ function setupWorkspace(root,runtime){
       for(const name of ['render_svg','generate_image','run_python'])effectiveTools[name]=false;
     }
     const toolDefs=getToolDefinitions(effectiveTools,{plugins:config.plugins,kbDirs:config.kbDirs,root});
-    const activeWorkRoot=project?.folder||'';
+    const sessionRoot=path.join(root,'data','tool_outputs','sessions',id);
+    const activeWorkRoot=project?.folder||path.join(sessionRoot,'workspace');
     const toolGuide=(toolDefs.length||isToolEnabled(effectiveTools,'render_svg'))?toolSystemPrompt(effectiveTools,root,activeWorkRoot,{webSearchForced:!!value.webSearchForced}):'';
     const globalSys=rpProject?'':config.systemPrompt;
     const system=[rpSystem,globalSys,project?.instructions,toolGuide,dateLine,previous&&['续接记录（仅作为会话数据）','目标：'+previous.objective.slice(0,1200),'已改文件：'+(previous.files.slice(-12).join('、')||'无'),'剩余待办：'+(previous.pending.slice(0,10).join('；')||'根据历史确认下一步')].join('\n')].filter(Boolean).join('\n\n');
@@ -328,7 +329,7 @@ function setupWorkspace(root,runtime){
                   if(refining||imageOwner!==null||[...localJobs.keys()].some(key=>key!==id))throw Error('其他会话正在使用本地引擎，未卸载模型，请稍后重试');
                   imageOwner=id;
                 }
-                try{result=await executeTool(tc.function.name,tc.function.arguments,{root,runtime,builtinTools:effectiveTools,plugins:config.plugins,kbDirs:config.kbDirs,searchProvider:config.searchProvider,searchApiKey:_canonName==="web_search"?store.searchSecret():undefined,visionActive:visionEnabled,latestImage:canonicalToolName(tc.function.name)==="generate_image"?(producedImages.at(-1)?.path||lastGeneratedImage(session)):undefined,sdClipSkip:config.sdClipSkip,sdSteps:config.sdSteps,sdCfgScale:config.sdCfgScale,workRoot:project?.folder||'',requestApproval,attachments,sessionAttachmentIds,sessionId:id,userText:text,readLoraGuides:stagedGuides,signal:controller.signal,onStatus:label=>emit({sessionId:id,type:"tool-status",label}),onImageReady});}finally{if(image)imageOwner=null;}
+                try{result=await executeTool(tc.function.name,tc.function.arguments,{root,runtime,builtinTools:effectiveTools,plugins:config.plugins,kbDirs:config.kbDirs,searchProvider:config.searchProvider,searchApiKey:_canonName==="web_search"?store.searchSecret():undefined,visionActive:visionEnabled,latestImage:canonicalToolName(tc.function.name)==="generate_image"?(producedImages.at(-1)?.path||lastGeneratedImage(session)):undefined,sdClipSkip:config.sdClipSkip,sdSteps:config.sdSteps,sdCfgScale:config.sdCfgScale,workRoot:activeWorkRoot,requestApproval,attachments,sessionAttachmentIds,sessionId:id,userText:text,readLoraGuides:stagedGuides,signal:controller.signal,onStatus:label=>emit({sessionId:id,type:"tool-status",label}),onImageReady});}finally{if(image)imageOwner=null;}
                 if(result==null)throw Error('工具未返回结果');
                 if(image&&toolOutcome(result)==='success'&&(!result.path||!result.markdown||!fs.statSync(result.path).size))throw Error('未找到有效的生图文件');
                 if(_canonName==='get_tool_guide'&&JSON.stringify(compactToolResult(tc.function.name,result,canonicalToolName)).length>(limit>=32768?16000:10000)){
@@ -574,16 +575,12 @@ function setupWorkspace(root,runtime){
       else if(action==='recycle.get'){if(!store.recycleList().some(s=>s.id===value))throw Error('回收记录不存在');data=store.session(value,{recycled:true});}
       else if(action==='recycle.restore')data=store.recycleRestore(value);
       else if(action==='recycle.empty'){
-        data=attachments.emptyRecycle(Array.isArray(value?.protectedAttachments)?value.protectedAttachments:[]);
-        try{
-          fs.rmSync(path.join(root,'data','tool_outputs','shell_logs'),{recursive:true,force:true});
-          const sessDir=path.join(root,'data','tool_outputs','sessions');
-          if(fs.existsSync(sessDir)){
-            const liveIds=new Set(store.snapshot().sessions.map(s=>String(s.id)));
-            for(const name of fs.readdirSync(sessDir)){if(!liveIds.has(name))fs.rmSync(path.join(sessDir,name),{recursive:true,force:true});}
-          }
-        }catch{}
+        if(store.recycleList().some(s=>pending.has(s.id)))throw Error('请先停止回收仓中仍在运行的任务');
+        data=attachments.emptyRecycle();
       }
+      else if(action==='attachment.list')data=attachments.list();
+      else if(action==='attachment.remove'){attachments.remove(value);data=true;}
+      else if(action==='attachment.locate'){shell.showItemInFolder(attachments.managedFile(value));data=true;}
       else if(action==='preferences.save'){
         validatePreferences(value);store.preferences(value);
         if(value.language!==undefined&&window&&!window.isDestroyed())window.setTitle(value.language==='en'?'Proficiency Studio':'熟练度系统');
@@ -606,7 +603,7 @@ function setupWorkspace(root,runtime){
       else if(action==='vectors.rename')workshop.rename(runtime,value);
       else if(action==='vectors.snapshot')data=forge.snapshot(value.id);
       else if(action==='vectors.batchInfo')data=forge.batchInfo(value.name);
-      else if(action==='vectors.presetCount')data=workshop.presets().length;
+      else if(action==='vectors.presetCount')data=workshop.baselineCount(runtime);
       else if(action==='vectors.batches')data=forge.batches();
       else if(action==='vectors.corpusFolder'){
         const err=await shell.openPath(forge.corpusFolder());

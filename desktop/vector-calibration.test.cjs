@@ -50,7 +50,7 @@ test('unfinished reasoning retries independently, then preserves direct answers 
   assert.equal(calls.length,5);
   assert.deepEqual(extractions[1],extractions[0]);
 });
-test('old neutral skips are retried before initial extraction, never after signed replay starts',async()=>{
+test('old neutral skips are retried even with obsolete replay checkpoints',async()=>{
   const cfg=savedPlan({second:false});
   const {io,calls}=mock(),cache=new Map();
   io.load=k=>cache.get(k);
@@ -58,14 +58,12 @@ test('old neutral skips are retried before initial extraction, never after signe
   await calibrate(cfg,'demo',io);
   cache.set('q-1',{skipped:true,reason:'truncated'});
   cache.set('initial',{key:'existing'});
-  await assert.rejects(calibrate(cfg,'demo',io),{stageCode:14});
   assert.equal(calls.length,2);
-  cache.delete('initial');
   await calibrate(cfg,'demo',io);
   assert.deepEqual(calls.map(x=>x.task),['Q1','Q2','Q2']);
   assert.equal(cache.get('q-1').group.length,2);
 });
-test('a truncated signed rewrite never enters extraction or discards its valid sibling mode',async()=>{
+test('legacy second-round requests never start signed rewrites',async()=>{
   const {io,extractions,events}=mock(),post=io.post;
   io.post=async(route,body)=>{
     const result=await post(route,body);
@@ -73,8 +71,8 @@ test('a truncated signed rewrite never enters extraction or discards its valid s
       result.choices[0].finish_reason='length';
     return result;
   };
-  await calibrate(savedPlan(),'demo',io);
-  assert.equal(extractions[1].rows.length,12);
+  await calibrate({...savedPlan(),second:true},'demo',io);
+  assert.deepEqual(extractions.map(x=>[x.kind,x.rows.length]),[['final',8]]);
   assert.equal(events.at(-1).skipped,0);
 });
 function mock(){
@@ -145,8 +143,8 @@ test('thinking-only authoring saves just two answers per question and no reasoni
 test('different questions reverse authoring order while extraction always subtracts negative from positive',async()=>{
   const {io,calls,rendered,extractions,signs,events}=mock();
   await calibrate(plan(),'qwen4',io);
-  assert.deepEqual(signs,[0,1,-1]);
-  assert.equal(calls.length,18);
+  assert.deepEqual(signs,[0]);
+  assert.equal(calls.length,10);
   for(const c of calls)assert.equal(c.maxTokens,c.thinking?2560:2048);
   assert.deepEqual([calls[0],calls[1],calls[5],calls[6]].map(c=>c.style),
     ['positive-style','negative-style','negative-style','positive-style']);
@@ -154,20 +152,14 @@ test('different questions reverse authoring order while extraction always subtra
   assert.equal(calls[5].task,draftQuestion('Q2'));
   assert.deepEqual(calls[1].messages,stylePrompt('negative-style','Q1','P'));
   assert.deepEqual(calls[6].messages,stylePrompt('positive-style','Q2','N'));
-  for(const c of calls.filter(c=>c.sign)){
-    assert.equal(c.messages[2].role,'assistant');
-    assert.equal(c.messages[2].content,c.messages[1].content===draftQuestion('Q1')?'P':'N');
-    assert.ok(c.task.endsWith('直接给改写版。'));
-  }
-  for(const c of calls.filter(c=>c.sign))assert.equal(c.style,c.sign===1?'positive-style':'negative-style');
-  assert.deepEqual(calls.filter(c=>c.sign===1).map(c=>c.thinking),[false,true,false,true]);
-  assert.equal(rendered.length,16);
+  assert.ok(calls.every(c=>c.sign===0));
+  assert.equal(rendered.length,8);
   for(const body of rendered){
     assert.match(body.messages[0].content,/^Q[12]$/);
     assert.equal(body.messages[1].reasoning_content,body.chat_template_kwargs.enable_thinking?'neutral':undefined);
     assert.doesNotMatch(JSON.stringify(body),/private-style|positive-style|negative-style|改写|原稿|直接回复|既然设定/);
   }
-  assert.deepEqual(extractions.map(x=>[x.kind,x.rows.length]),[['initial',8],['final',16]]);
+  assert.deepEqual(extractions.map(x=>[x.kind,x.rows.length]),[['final',8]]);
   for(const {rows} of extractions)for(const [i,row] of rows.entries()){
     const [start,...ids]=row.split(' ').map(Number);
     assert.equal(String.fromCharCode(...ids.slice(start)),i%2?'N':'P');
@@ -176,7 +168,7 @@ test('different questions reverse authoring order while extraction always subtra
 });
 test('length axis removes matching constraint and direct-only mode needs no reasoning pass',async()=>{
   const history=[{role:'system',content:system('x')},{role:'user',content:draftQuestion('q')},{role:'assistant',content:'a'}];
-  assert.deepEqual(stylePrompt('x','q','a',false),[...history,{role:'user',content:'请改写刚才的回复。关键内容和长度与原稿保持一致。直接给改写版。'}]);
+  assert.deepEqual(stylePrompt('x','q','a',false),[...history,{role:'user',content:'请改写刚才的回复。长度与原稿保持一致。直接给改写版。'}]);
   assert.deepEqual(stylePrompt('x','q','a',true),[...history,{role:'user',content:'请改写刚才的回复。直接给改写版。'}]);
   assert.ok(!stylePrompt('x','q','a',true).at(-1).content.includes('20%'));
   assert.equal(validPair('1234','123456',false),false);
@@ -201,7 +193,7 @@ test('reject duplicate questions, missing thinking, dropped context, or one surv
   await assert.rejects(calibrate(plan(),'demo',io),{stageCode:14});
 });
 
-test('both calibration rounds isolate prompts from workspace, roleplay, tools and history',async()=>{
+test('single-pass calibration isolates prompts from workspace, roleplay, tools and history',async()=>{
   const {io}=mock(),send=io.post;
   io.post=(url,body)=>{
     assert.ok(!JSON.stringify(body).includes('workspace-marker'));
@@ -229,7 +221,7 @@ test('both calibration rounds isolate prompts from workspace, roleplay, tools an
     history:['workspace-marker']}),'qwen4',io);
 });
 
-test('portable corpus uses only the author for drafts, then the target for both modes and refinement',async t=>{
+test('portable corpus uses only the author for drafts, then the target for both modes',async t=>{
   const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
   const {corpusPlan,storeBatch,Forge}=require('./vector-workshop.cjs');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'forge-stage-')),rt={root};
@@ -261,8 +253,8 @@ test('portable corpus uses only the author for drafts, then the target for both 
   assert.deepEqual(replay.labels,labels);
   await calibrate(replay,'qwen4',target.io);
   assert.deepEqual(target.calls.filter(c=>!c.sign).map(c=>c.task),['Q1','Q2']);
-  assert.deepEqual(target.signs,[0,1,-1]);
-  assert.equal(target.rendered.length,16);
+  assert.deepEqual(target.signs,[0]);
+  assert.equal(target.rendered.length,8);
   assert.equal(target.events.at(-1).done,target.events.at(-1).total);
   assert.ok(target.events.every((e,i,all)=>e.done<=e.total&&(!i||e.done>=all[i-1].done)));
   const direct=mock();
@@ -345,7 +337,7 @@ test('connection errors bypass data retries; replay uses independent neutral que
   for(const c of replay.calls.filter(c=>c.sign))assert.doesNotMatch(c.task,/Q[12]|原问题|20%|改写提醒/);
 });
 
-test('one complete saved pair supports initial and refined extraction, one new question balances its order',async t=>{
+test('one complete saved pair supports one extraction, one new question balances its order',async t=>{
   const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
   const {corpusPlan,storeBatch}=require('./vector-workshop.cjs');
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'pair-snapshot-')),rt={root};
@@ -354,7 +346,7 @@ test('one complete saved pair supports initial and refined extraction, one new q
   storeBatch(rt,'Partial','author',plan,[{question:'Q1',answers:['P','N'],first:0}],'job',true);
   const first=mock();
   await calibrate(corpusPlan(rt,{batch:'Partial',captureMode:'direct'}),'demo',first.io);
-  assert.deepEqual(first.extractions.map(x=>x.rows.length),[2,4]);
+  assert.deepEqual(first.extractions.map(x=>x.rows.length),[2]);
   const questions=path.join(root,'questions.txt');
   fs.writeFileSync(questions,'Q1\nQ2');
   const extra=corpusPlan(rt,{name:'Partial',model:'author',append:true,collect:true,questions});
@@ -371,4 +363,40 @@ test('localize rewrite instructions and preserve the raw question and system sty
     assert.match(a[3].content,pattern);
     assert.ok(b[3].content.length<a[3].content.length);
   }
+});
+
+test('one direction rewrites each original once, trains rewritten minus baseline and appends unseen questions',async t=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'rewrite-')),rt={root};
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const {corpusPlan,storeBatch}=require('./vector-workshop.cjs');
+  const samples=['第一题','第二题','第三题'].map((question,i)=>({question,first:0,answers:['Base'+i,'']}));
+  fs.mkdirSync(path.join(root,'data'));
+  fs.writeFileSync(path.join(root,'data','answers.json'),JSON.stringify({samples}));
+  const plan=corpusPlan(rt,{collect:true,direction:'亲切',count:2});
+  const run=mock();plan.modes=[false];
+  const pairs=await calibrate(plan,'demo',run.io);
+  assert.equal(run.calls.length,2);
+  assert.equal(run.events.at(-1).total,2);
+  for(const [i,p] of pairs.entries()){
+    const base=samples.find(x=>x.question===p.question).answers[0];
+    assert.deepEqual(run.calls[i].messages,[{role:'user',content:p.question},{role:'assistant',content:base},
+      {role:'user',content:'新内部状态：亲切。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，直接输出回复。'}]);
+    assert.deepEqual(p.answers,['N',base]);
+  }
+  storeBatch(rt,'Warm','demo',plan,pairs);
+  const more=corpusPlan(rt,{name:'Warm',model:'demo',append:true,collect:true,target:3});
+  assert.equal(more.originals.length,1);
+  assert.ok(!plan.prompts.includes(more.prompts[0]));
+  assert.deepEqual(more.styles,['亲切']);
+  const extract=mock();
+  await calibrate(corpusPlan(rt,{batch:'Warm',captureMode:'direct'}),'demo',extract.io);
+  assert.equal(extract.calls.length,0);
+  assert.deepEqual(extract.rendered.map(r=>r.messages[1].content),pairs.flatMap(p=>[p.answers[1],p.answers[0]]));
+  const decoded=extract.extractions[0].rows.map(row=>{
+    const [start,...tokens]=row.split(' ').map(Number);
+    return String.fromCharCode(...tokens.slice(start));
+  });
+  assert.deepEqual(decoded,pairs.flatMap(p=>p.answers));
+  assert.equal(extract.extractions.length,1);
 });

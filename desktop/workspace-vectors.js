@@ -1,10 +1,21 @@
+function defaultVectorEnds(name,t){
+  const trial=/ - 试用 (\d+)对(?: (\d+))?$/.exec(name);
+  const left=t('反向','Reverse');
+  const tag=trial?' '+t('试用','Trial')+trial[1]+(trial[2]?'#'+trial[2]:''):'';
+  const base=trial?name.slice(0,trial.index):name;
+  // Match the input and backend UTF-16 limit without splitting a surrogate pair.
+  const short=base.slice(0,Math.max(0,16-tag.length)).replace(/[\uD800-\uDBFF]$/,'').trimEnd();
+  const right=short&&tag.length<16?short+tag:t('正向','More');
+  return [left,right===left?t('正向','More'):right];
+}
 const vectorPaneKey='proficiency.vectorPane.v1';
 let lastVectorPane='mix';
 try{
   const saved=localStorage.getItem(vectorPaneKey);
   if(['mix','create','train','more'].includes(saved))lastVectorPane=saved;
 }catch{ /* Keep the session default if storage is unavailable. */ }
-const forgeKey='proficiency.vectorDraft.v1';
+const forgeKey='proficiency.vectorDraft.v2';
+try{localStorage.removeItem('proficiency.vectorDraft.v1');}catch{}
 let forgeDraft=null;
 try{
   const saved=JSON.parse(localStorage.getItem(forgeKey));
@@ -29,7 +40,7 @@ async function renderVectors(sequence,selectedModel){
   let model=models.includes(selectedModel)?selectedModel:models.includes(status.config.model)?status.config.model:models[0];
   const short=n=>n.replace(/(?:-00001-of-\d{5})?\.gguf$/i,'');
   const options=()=>models.map(n=>`<option value="${esc(n)}" ${n===model?'selected':''}>${esc(short(n))}</option>`).join('');
-  const labelInput=(id,right)=>`<label>${right?t('右端 · 正向','Right · positive'):t('左端 · 反向','Left · negative')}<input type="text" maxlength="16" id="${id}" placeholder="${right?t('热情','Warm'):t('冷淡','Cool')}"></label>`;
+  const labelInput=()=>`<label>${t('正向标签','Positive label')}<input type="text" maxlength="16" id="vfEditRight"></label>`;
   $('#settingsView').innerHTML=settingsFrame('vectors',`
     <div class="vector-lab">
       <section class="setting-panel vf-board">
@@ -55,17 +66,14 @@ async function renderVectors(sequence,selectedModel){
         <div id="vfMaker">
           <section data-pane="create" id="vfAutoPanel" hidden>
             <div class="vf-files">
-              <label>${t('语料名称','Corpus name')}<input id="vfName" maxlength="64" placeholder="${t('例如 热情程度','e.g. Warmth')}"></label>
-              <label>${t('问题来源 · 预设分层随机抽取','Questions · Stratified random presets')}<select id="vfCount"><option value="8">${t('8 题 · 试跑','8 · trial')}</option><option value="40">${t('40 题','40 prompts')}</option><option value="80" selected>${t('80 题','80 prompts')}</option><option value="${presetCount}">${t(presetCount+' 题 · 全部打乱',presetCount+' · Shuffle all')}</option><option value="file">${t('自选 TXT · 每行一题','Custom TXT · one per line')}</option></select></label>
+              <label>${t('语料名称 · 可选','Corpus name · optional')}<input id="vfName" maxlength="64" placeholder="${t('默认使用改写方向','Defaults to the direction')}"></label>
+              <label>${t('原回复 · 分层抽取','Original replies · stratified sampling')}<select id="vfCount"><option value="8">${t('8 题 · 试跑','8 · trial')}</option><option value="40">${t('40 题','40 prompts')}</option><option value="80" selected>${t('80 题','80 prompts')}</option><option value="${presetCount}">${t(presetCount+' 题 · 全部打乱',presetCount+' · Shuffle all')}</option><option value="file">${t('自选 JSON · 问题与原回复','Custom JSON · questions and original replies')}</option></select></label>
             </div>
-            <input type="file" hidden id="vfQuestions" accept=".txt,text/plain">
+            <input type="file" hidden id="vfQuestions" accept=".json,application/json">
             <div class="item-sub" id="vfPreviousFile"></div>
             <label>${t('语料生成模型','Response model')}<select id="vfAuthor"></select></label>
-            <div class="vf-files vf-styles">
-              <div><label>${t('反向风格','Negative style')}<textarea id="vfMinus" rows="2" maxlength="500" placeholder="${t('例如 用连贯段落，不加小标题','e.g. Write paragraphs without headings')}"></textarea></label>${labelInput('vfLeft',false)}</div>
-              <div><label>${t('正向风格','Positive style')}<textarea id="vfPlus" rows="2" maxlength="500" placeholder="${t('例如 用标题和列表组织内容','e.g. Use headings and lists')}"></textarea></label>${labelInput('vfRight',true)}</div>
-            </div>
-            <label>${t('回答长度','Response length')}<select id="vfLength"><option value="same">${t('尽量相近 · 允许 40% 偏差','Similar · up to 40% difference')}</option><option value="length">${t('允许长短不同','Allow different lengths')}</option></select></label>
+            <label>${t('改写方向','Rewrite direction')}<textarea id="vfPlus" rows="3" maxlength="500" placeholder="${t('例如 语气自然亲切，主动表达关心','e.g. Use a warm, caring tone')}"></textarea></label>
+            <p class="item-sub">${t('每题使用已有原回复，只生成改写版。向右增强，向左反向。','Rewrite each original once. Move right to strengthen the style or left to reverse it.')}</p>
             <div class="vf-actions"><button id="vfBuild" class="primary">${t('制作语料','Build corpus')}</button><button id="vfClear">${t('清空草稿','Clear draft')}</button></div>
           </section>
           <section data-pane="train" hidden>
@@ -76,12 +84,11 @@ async function renderVectors(sequence,selectedModel){
               <button id="vfCorpusFolder" type="button">${t('打开文件夹','Open folder')}</button>
               <button id="vfDelete" class="vf-danger">${t('删除语料','Delete corpus')}</button>
             </div>
-            <p id="vfNoBatch" class="item-sub">${t('暂无语料。先到「制作语料」生成一批正反回答。','Create a corpus of paired answers first.')}</p>
+            <p id="vfNoBatch" class="item-sub">${t('暂无语料。先到「制作语料」改写原回复。','Create a corpus of paired answers first.')}</p>
             <div id="vfTrainFields">
               <label>${t('向量名称','Vector name')}<input id="vfVectorName" maxlength="64"></label>
               <div class="vf-files">
                 <label>${t('采集模式','Capture')}<select id="vfModes"><option value="auto">${t('自动适配','Auto')}</option><option value="direct">${t('仅直答','Direct only')}</option><option value="thinking">${t('仅思考','Thinking only')}</option><option value="both">${t('直答 + 思考','Direct + thinking')}</option></select></label>
-                <label>${t('炼制轮数','Rounds')}<select id="vfSecond"><option value="two">${t('两轮 · 正反复炼','Two · refine both ways')}</option><option value="one">${t('一轮','One')}</option></select></label>
               </div>
               <p class="item-sub">${t('使用顶部的目标模型。新滑块默认归零。','Uses the target model above. New sliders start at zero.')}</p>
               <div class="vf-actions"><button class="primary" id="vfAuto" disabled>${t('开始炼制','Train vector')}</button></div>
@@ -102,8 +109,8 @@ async function renderVectors(sequence,selectedModel){
         <strong id="vfAddTitle"></strong>
         <p id="vfAddModel" class="item-sub"></p>
         <select id="vfTarget" aria-label="${t('补充题量','Corpus target')}"></select>
-        <input hidden id="vfAddFile" type="file" accept=".txt,text/plain">
-        <p class="item-sub">${t('沿用原模型和正反风格，只生成新题。完成后合入原语料，已有向量保持不变。','Reuse the original model and styles. New pairs are merged into this corpus. Existing vectors stay unchanged.')}</p>
+        <input hidden id="vfAddFile" type="file" accept=".json,application/json">
+        <p class="item-sub">${t('沿用原模型和改写方向，只改写新题。已有向量保持不变。','Reuse the original model and direction. New pairs are merged into this corpus. Existing vectors stay unchanged.')}</p>
         <div class="setting-actions"><button id="vfAddCancel">${t('取消','Cancel')}</button><button id="vfAddGo" class="primary">${t('开始追加','Start')}</button></div>
       </dialog>
       <dialog id="vfRenameFile">
@@ -116,7 +123,8 @@ async function renderVectors(sequence,selectedModel){
       </dialog>
       <dialog id="vfRename">
         <strong>${t('修改滑块标签','Rename slider labels')}</strong>
-        <div class="vf-files">${labelInput('vfEditLeft',false)}${labelInput('vfEditRight',true)}</div>
+        <div class="vf-files">${labelInput()}</div>
+        <p id="vfLabelError" role="alert" hidden></p>
         <div class="setting-actions"><button id="vfDismiss">${t('取消','Cancel')}</button><button class="primary" id="vfApply">${t('保存','Save')}</button></div>
       </dialog>
 
@@ -176,6 +184,12 @@ async function renderVectors(sequence,selectedModel){
     $('#vfPreviousFile').textContent=!questions.hidden&&previousFile&&!questions.files.length?
       t('已选文件 ','Selected file ')+previousFile.replaceAll('\\','/').split('/').pop():'';
   };
+  const sourceCount=$('#vfCount');
+  for(const option of [...sourceCount.options]){
+    if(option.value!=='file'&&(!presetCount||Number(option.value)>presetCount))option.remove();
+  }
+  if(!presetCount)sourceCount.value='file';
+  sourceCount.onchange();
   async function batches(prefer){
     const list=await api('vectors.batches');
     if(!live())return;
@@ -197,12 +211,12 @@ async function renderVectors(sequence,selectedModel){
     $('#vfAddModel').textContent=short(source);
     target.innerHTML=[...new Set([8,40,80,presetCount])].filter(n=>n>count&&n<=presetCount).map(n=>'<option value="'+n+'">'+
       t('补至 '+n+' 对 · 新增 '+(n-count)+' 题','Target '+n+' · '+(n-count)+' new questions')+'</option>').join('')+
-      '<option value="file">'+t('自选 TXT · 跳过重复题','Custom TXT · skip duplicates')+'</option>';
+      '<option value="file">'+t('自选 JSON · 跳过重复题','Custom JSON · skip duplicates')+'</option>';
     extra.value='';target.onchange();
     const go=$('#vfAddGo');
     go.onclick=guarded(async()=>{
       const custom=target.value==='file';
-      if(custom&&!extra.files.length)throw Error(t('请选择问题文件','Choose a questions file'));
+      if(custom&&!extra.files.length)throw Error(t('请选择原回复 JSON 文件','Choose an original replies JSON file'));
       go.disabled=true;
       try{
         const job=await api('vectors.start',{auto:true,collect:true,append:true,name,model:source,
@@ -305,11 +319,16 @@ async function renderVectors(sequence,selectedModel){
   const dialog=$('#vfRename');
   $('#vfDismiss').onclick=()=>dialog.close();
   $('#vfApply').onclick=guarded(async()=>{
-    const labels=[$('#vfEditLeft').value.trim(),$('#vfEditRight').value.trim()];
+    const labels=['反向',$('#vfEditRight').value.trim()];
     const {row,model:owner,name,shared}=editing;
-    if(!labels[0]||!labels[1]||labels[0]===labels[1])throw Error(t('请填写两个不同的短标签','Enter two different labels'));
-    await api('vectors.rename',{model:owner,name,shared,labels});
-    row.querySelectorAll('.vf-name').forEach((el,i)=>el.textContent=labels[i]);
+    const warning=$('#vfLabelError');
+    try{
+      if(!labels[0]||!labels[1]||labels[0]===labels[1])throw Error(t('请填写两个不同的短标签','Enter two different labels'));
+      await api('vectors.rename',{model:owner,name,shared,labels});
+    }catch(error){
+      warning.textContent=translateDynamic(error.message);warning.hidden=false;return;
+    }
+    row.querySelector('button.vf-name').textContent=labels[1];
     if(shared){const f=sharedFiles.find(f=>f.name===name);if(f)f.labels=labels;}
     dialog.close();filter();
   });
@@ -317,10 +336,10 @@ async function renderVectors(sequence,selectedModel){
     const high=single&&nht(file.value)?1:2,low=-high;
     const renameTitle=esc(t('修改向量文件名「'+name+'」','Rename vector file “'+name+'”'));
     const deleteTitle=esc(t('删除向量「'+name+'」','Delete vector “'+name+'”'));
-    const ends=labels||(single&&nht(file.value)?[t('拒答','Refuse'),t('消融','Ablate')]:[t('反向','Less'),name]);
+    const ends=labels||(single&&nht(file.value)?[t('拒答','Refuse'),t('消融','Ablate')]:defaultVectorEnds(name,t));
     const end=i=>`<button class="vf-name" type="button" title="${esc(name)} · ${t('点击改名','Rename')}">${esc(ends[i])}</button>`;
     return `<div class="vf-row" ${single?'data-single':'data-style="'+esc(name)+'"'}>
-      ${end(0)}
+      <span class="vf-name vf-reverse">${t('反向','Reverse')}</span>
       <div class="vf-track"><input type="range" ${single?'id="runtimeControlVectorScale"':''} min="${low}" max="${high}" step="0.01" value="${value}" aria-label="${esc(name)}"><span class="vf-mark" style="left:50%"></span></div>
       ${end(1)}<button type="button" class="vf-number" aria-label="${esc(name)} · ${t('归零','Reset to zero')}" title="${t('点击归零','Reset to zero')}"></button>
       ${single?'':'<button class="vf-rename" type="button" title="'+renameTitle+'" aria-label="'+renameTitle+'">'+icon('pen-line',16)+'</button><button class="vf-remove" type="button" title="'+deleteTitle+'" aria-label="'+deleteTitle+'">'+icon('trash-2',16)+'</button>'}
@@ -331,7 +350,7 @@ async function renderVectors(sequence,selectedModel){
     const pos=(v-min)*100/(max-min),zero=-min*100/(max-min);
     el.style.setProperty('--from',Math.min(zero,pos)+'%');
     el.style.setProperty('--to',Math.max(zero,pos)+'%');
-    row.classList.toggle('vf-zero',!v);
+    row.classList.toggle('vf-zero',!v);row.classList.toggle('vf-negative',v<0);
     row.querySelector('.vf-number').textContent=v?(v>0?'+':'')+v.toFixed(2):'0';
   }
   function filter(){
@@ -397,11 +416,12 @@ async function renderVectors(sequence,selectedModel){
         if(!removeStyle.disabled)deleteSlider(removeStyle.closest('[data-style]').dataset.style);
         return;
       }
-      if(e.target.closest('.vf-name')){
+      if(e.target.closest('button.vf-name')){
         const row=e.target.closest('.vf-row'),shared=one.contains(row);
         editing={row,model,shared,name:shared?file.value:row.dataset.style};
         const ends=row.querySelectorAll('.vf-name');
-        $('#vfEditLeft').value=ends[0].textContent;$('#vfEditRight').value=ends[1].textContent;
+        $('#vfLabelError').hidden=true;
+        $('#vfEditRight').value=ends[1].textContent;
         dialog.showModal();return;
       }
       const b=e.target.closest('.vf-number');if(!b)return;
@@ -452,7 +472,7 @@ async function renderVectors(sequence,selectedModel){
     for(const el of rows.querySelectorAll('input[type=range]'))paint(el);
     drawSingle(active.enabled&&file.value===active.file?active.scale:0,active.mode);
     $('#vfEmpty').hidden=hasStyles||!!file.value;
-    if(!dirty)note.textContent=t('点击中点归零，点击两端改名。保存后下次加载生效。','Center turns off. Click labels to rename. Save for next load.');
+    if(!dirty)note.textContent=t('点击中点归零，点击右端改名。保存后下次加载生效。','Center turns off. Click the right label to rename. Save for next load.');
     buttons();
   }
   async function switchModel(next){
@@ -510,13 +530,19 @@ async function renderVectors(sequence,selectedModel){
     }
   });
   build.onclick=guarded(async()=>{
+    const direction=$('#vfPlus').value.trim();
+    if(!direction)throw Error(t('请填写改写方向','Enter a rewrite direction'));
+    if(!$('#vfName').value.trim()){
+      const stem=direction.replace(/[^\p{L}\p{N}_ -]+/gu,' ').trim().slice(0,16).trimEnd();
+      $('#vfName').value=(!stem||/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(stem))?t('新风格','New style'):stem;
+    }
     const count=$('#vfCount').value,file=$('#vfQuestions').files[0];
-    if(count==='file'&&!file&&!previousFile)throw Error(t('请选择问题文件','Choose a questions file'));
+    if(count==='file'&&!file&&!previousFile)throw Error(t('请选择原回复 JSON 文件','Choose an original replies JSON file'));
     remember();
     forgeDraft.submitted='collect';persistForgeDraft();
-    const job=await api('vectors.start',{auto:true,collect:true,model:author.value,name:name(),labels:[$('#vfLeft').value,$('#vfRight').value],
+    const job=await api('vectors.start',{auto:true,collect:true,model:author.value,name:name(),
       ...(count==='file'?{questions:file?workspace.filePath(file):previousFile}:{count:Number(count)}),
-      positiveStyle:$('#vfPlus').value,negativeStyle:$('#vfMinus').value,lengthAxis:$('#vfLength').value==='length'});
+      direction});
     if(live())await watch(job);
   });
   $('#vfAuto').onclick=guarded(async()=>{
@@ -524,7 +550,7 @@ async function renderVectors(sequence,selectedModel){
     remember();
     forgeDraft.submitted='vector';persistForgeDraft();
     const job=await api('vectors.start',{auto:true,model,name:name('#vfVectorName'),batch:batch.value,
-      second:$('#vfSecond').value==='two',captureMode:$('#vfModes').value});
+      captureMode:$('#vfModes').value});
     if(live())await watch(job);
   });
   const pending=$('#vfPending');
@@ -538,7 +564,7 @@ async function renderVectors(sequence,selectedModel){
       line.className='vf-task';
       const caption=document.createElement('span');
       caption.textContent=[j.append?t('追加题目','Add questions'):j.collect?t('语料','Corpus'):t('向量','Vector'),j.name,short(j.model),
-        j.done+'/'+j.total+t(' 题已处理',' processed'),j.replay?t('复炼已处理 ','Refinement steps ')+j.replay:''].filter(Boolean).join(' · ');
+        j.done+'/'+j.total+t(' 题已处理',' processed')].filter(Boolean).join(' · ');
       const resume=document.createElement('button'),discard=document.createElement('button');
       resume.textContent=t('继续','Resume');discard.textContent=t('删除进度','Discard');
       resume.disabled=phase==='running'||unloading;
@@ -594,7 +620,7 @@ async function renderVectors(sequence,selectedModel){
       progress.max=job.total;progress.value=job.done;
       if(prev!=='running'){$('#vfStatus').hidden=false;progress.scrollIntoView({block:'nearest'});}
     }
-    const stage={probe:t('检测支持的模式','Checking modes'),ready:t('准备就绪','Ready'),validate:t('检查配对','Checking pairs'),store:t('保存语料','Saving corpus'),encode:t('套用目标模板','Target template'),neutral:t('原问题思考','Neutral thinking'),loading:t('加载底座','Loading'),draft:t('首稿','Draft'),rewrite:t('反向改写','Rewrite'),extract:t('第一轮采集','First extraction'),positive:t('二轮正向','Positive replay'),negative:t('二轮反向','Negative replay'),refine:t('合并提取','Final extraction')}[job.stage];
+    const stage={probe:t('检测支持的模式','Checking modes'),ready:t('准备就绪','Ready'),validate:t('检查配对','Checking pairs'),store:t('保存语料','Saving corpus'),encode:t('套用目标模板','Target template'),neutral:t('原问题思考','Neutral thinking'),loading:t('加载底座','Loading'),draft:t('首稿','Draft'),rewrite:t('改写回复','Rewrite'),extract:t('提取向量','Extracting vector')}[job.stage];
     const mode=job.collect&&job.stage!=='probe'?(job.captureMode==='thinking'?t('思考','Thinking'):''):typeof job.thinking==='boolean'?(job.thinking?t('思考','Thinking'):t('直答','Direct')):'';
     const failure={16:t('无法保存或读取进度，请检查磁盘','Could not read or save progress. Check disk space.'),10:t('临时引擎启动失败','Temporary engine failed'),11:t('本地请求失败','Local request failed'),12:t('模型模板未能保留完整上下文','Template lost required context'),13:t('模型未按所选模式回答，请检查模式或模板','Model response did not match the mode. Check the mode or template.'),17:t('未检测到可用模式，请检查模型输出和对话模板','No mode verified. Check model output and chat template.'),14:t('有效样本不足，两个顺序都需有合格回答。检查截断、重复或长度差。','Both orders need valid pairs. Check length, truncation and duplicates.'),15:t('本批过大，请拆分','Split the batch'),3:t('加载模型失败','Load failed'),6:t('超出 4096 token 上限','Exceeded 4096 tokens'),7:t('未能采集完整层输出','Incomplete layer outputs'),8:t('方向无效','Degenerate direction'),9:t('无法保存，请检查重名与文件格式','Save failed. Check name and format.')}[job.code];
     const msg={idle:'',running:[job.preview?t('提取试用向量','Extracting preview'):job.append?t('追加题目','Adding questions'):job.collect?t('制作语料','Corpus'):t('炼制向量','Vector'),stage,mode,job.attempt>1?t('第 '+job.attempt+'/3 次','Attempt '+job.attempt+'/3'):'',job.done+' / '+job.total].filter(Boolean).join(' · '),complete:job.preview?t('试用版已入库，原任务可继续','Preview saved. Original job can resume.'):job.collect?t('语料已保存 · '+job.pairs+' 对','Saved '+job.pairs+' pairs'):t('向量已入库','Vector saved'),failed:failure||t('任务失败','Job failed'),cancelled:job.collect&&job.pairs?t('已暂停 · 语料库有 '+job.pairs+' 对，可直接炼制','Paused · '+job.pairs+' pairs available for training'):t('已暂停，进度已保存','Paused and saved')}[phase];

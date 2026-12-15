@@ -50,3 +50,22 @@ test('all t() keys and workspace.html data-i18n attributes resolve to English wi
   i18n.setLang('zh-CN');
   assert.deepEqual(leaks,[]);
 });
+
+test('trial vector fallback labels fit the save validator in both languages',()=>{
+  const ctx={};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'workspace-vectors.js'),'utf8'),ctx);
+  const lab=require('./vector-workshop.cjs');
+  const plan=labels=>lab.corpusPlan({}, {collect:true,labels,positiveStyle:'a',negativeStyle:'b'},()=>['one','two']);
+  try{
+    for(const lang of ['zh-CN','en']){
+      i18n.setLang(lang);
+      for(const name of ['long-vector-name - 试用 80对 2','A'.repeat(64),'Less','反向']){
+        const ends=Array.from(ctx.defaultVectorEnds(name,i18n.tr));
+        assert.deepEqual(plan(ends).labels,ends);
+        assert.deepEqual(plan(['L',ends[1]]).labels,['L',ends[1]]);
+        if(name.includes('试用'))assert.ok(ends[1].includes(lang==='en'?'Trial':'试用'));
+      }
+      assert.throws(()=>plan(['A','B'.repeat(17)]),e=>i18n.translateDynamic(e.message).includes(lang==='en'?'Each slider':'滑块标签'));
+    }
+  }finally{i18n.setLang('zh-CN');}
+});

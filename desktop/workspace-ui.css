@@ -2316,3 +2316,7 @@ dialog[open] {
   .welcome{height:auto;min-height:0;max-height:none}
 
 }
+
+.vector-lab .vf-reverse{color:var(--muted);font-size:13px;padding:4px 2px}
+.vector-lab .vf-row.vf-negative input[type=range]{--ink:#969696}
+.vector-lab .vf-row.vf-negative .vf-number{color:var(--muted)}

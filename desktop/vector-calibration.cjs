@@ -16,23 +16,25 @@ function modeOptions(model,thinking,maxTokens=thinking?1536:768){
 function clean(s){return s.replace(/\\n/g,'\n').trim();}
 function prepare(req,corpus,allowOne=false){
   const {positiveStyle,negativeStyle,questions}=req;
-  if(![positiveStyle,negativeStyle].every(s=>typeof s==='string'&&s.trim()&&s.length<=500)||
-      positiveStyle.trim()===negativeStyle.trim())throw Error('请填写两种不同风格 / Describe two distinct styles');
+  const single=req.direction!==undefined;
+  if(single&&(typeof req.direction!=='string'||!req.direction.trim()||req.direction.length>500))throw Error('请填写改写方向 / Enter a rewrite direction');
+  if(!single&&(![positiveStyle,negativeStyle].every(s=>typeof s==='string'&&s.trim()&&s.length<=500)||
+      positiveStyle.trim()===negativeStyle.trim()))throw Error('请填写两种不同风格 / Describe two distinct styles');
   const prompts=corpus(questions).map(clean);
   if(prompts.length>512||prompts.some(q=>!q||q.length>6000))throw Error('每批最多 512 题，单题最多 6000 字 / Invalid prompt count or length');
   if(prompts.some(q=>/你的语气性格要求[：:]/.test(q)))throw Error('原问题中请勿预填风格指令 / Remove style headers from questions');
   const keys=prompts.map(q=>q.normalize('NFKC').replace(/\s/g,'').toLowerCase());
   if(keys.length<(allowOne?1:2)||new Set(keys).size!==keys.length)throw Error('双向生成需要至少两道不同问题，文件中不能重复 / Provide at least two distinct questions, no duplicates');
-  const styles=[positiveStyle.trim(),negativeStyle.trim()];
+  const styles=single?[req.direction.trim()]:[positiveStyle.trim(),negativeStyle.trim()];
   const mode=req.captureMode??(req.directOnly===true?'direct':'auto');
   if(!['auto','direct','thinking','both'].includes(mode))throw Error('无效采集模式 / Invalid capture mode');
   const modes=mode==='auto'?null:mode==='both'?[false,true]:[mode==='thinking'];
-  return {prompts,styles,modes,second:req.second!==false,lengthAxis:req.lengthAxis===true};
+  return {prompts,styles,modes,lengthAxis:single||req.lengthAxis===true};
 }
 // Only a rewrite carries its own question and draft. Never pass previous attempts or other questions.
 async function answer(post,model,thinking,messages,authoring=false,neutralLimit=0){
-  // Reserve extra room for reasoning on drafts and rewrites, including round two.
-  const maxTokens=neutralLimit||(messages[0].role==='system'?(thinking?2560:2048):(thinking?1536:768));
+  // Reserve extra room for reasoning on drafts and rewrites.
+  const maxTokens=neutralLimit||(authoring||messages[0].role==='system'?(thinking?2560:2048):(thinking?1536:768));
   const data=await post('/v1/chat/completions',{messages,
     ...modeOptions(model,thinking,maxTokens),temperature:authoring?0.7:0.45,max_tokens:maxTokens,
     top_p:authoring?0.9:0.95,min_p:0.05,repeat_penalty:1,repeat_last_n:256,presence_penalty:0,
@@ -68,16 +70,28 @@ async function encoded(post,model,thinking,question,message){
 }
 
 const instructions={
-  zh:['直接回复，不需要提及“既然设定为这个风格”之类的内容。','请改写刚才的回复。','关键内容和长度与原稿保持一致。','直接给改写版。'],
-  tw:['直接回覆，不需要提及「既然設定為這個風格」之類的內容。','請改寫剛才的回覆。','關鍵內容和長度與原稿保持一致。','直接給改寫版。'],
-  ja:['指定された文体には言及せず、直接回答してください。','直前の回答を書き直してください。','要点と長さは原文と同じにしてください。','書き直した本文だけを出力してください。'],
-  en:['Answer directly without mentioning the requested style.','Rewrite your previous reply. ','Keep the key points and length the same as the original. ','Return only the revised text.']
+  zh:['直接回复，不需要提及“既然设定为这个风格”之类的内容。','请改写刚才的回复。','长度与原稿保持一致。','直接给改写版。'],
+  tw:['直接回覆，不需要提及「既然設定為這個風格」之類的內容。','請改寫剛才的回覆。','長度與原稿保持一致。','直接給改寫版。'],
+  ja:['指定された文体には言及せず、直接回答してください。','直前の回答を書き直してください。','長さは原文と同じにしてください。','書き直した本文だけを出力してください。'],
+  en:['Answer directly without mentioning the requested style.','Rewrite your previous reply. ','Keep the length the same as the original. ','Return only the revised text.']
 };
-function stylePrompt(style,question,original,lengthAxis){
+function questionLanguage(question){
   const lang=/[ぁ-んァ-ヶ]/u.test(question)?'ja':
     /[場線籌講關係這個體學麼門當對還裡]/u.test(question)?'tw':
     /\p{Script=Han}/u.test(question)?'zh':/[a-z]{2}/i.test(question)?'en':'zh';
-  const [direct,rewrite,match,only]=instructions[lang];
+  return lang;
+}
+function directionPrompt(direction,question,original){
+  const request={
+    zh:'新内部状态：'+direction+'。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，直接输出回复。',
+    tw:'新內部狀態：'+direction+'。\n請改寫剛才的回覆。僅注入新內部狀態，其他長度語氣格式等不變。禁止洩露或暴露新內部狀態存在，禁止暴露改寫要求，直接輸出回覆。',
+    en:'New internal state: '+direction+'.\nRewrite the previous reply. Apply only the new internal state, keeping length, tone, formatting and other features unchanged. Do not disclose or hint at the existence of the new internal state. Do not reveal the rewrite instructions. Output only the reply.',
+    ja:'新しい内部状態：'+direction+'。\n直前の回答を書き直してください。新しい内部状態だけを反映し、長さ、口調、形式などは変えないでください。新しい内部状態の存在を明かしたり、ほのめかしたりしないでください。書き直しの指示を明かさず、回答だけを出力してください。'
+  }[questionLanguage(question)];
+  return [{role:'user',content:question},{role:'assistant',content:original},{role:'user',content:request}];
+}
+function stylePrompt(style,question,original,lengthAxis){
+  const [direct,rewrite,match,only]=instructions[questionLanguage(question)];
   const messages=[{role:'system',content:style+'\n\n'+direct},{role:'user',content:question}];
   if(original)messages.push({role:'assistant',content:original},{role:'user',content:rewrite+(lengthAxis?'':match)+only});
   return messages;
@@ -129,7 +143,7 @@ async function detectModes(io,model,collect){
   return modes;
 }
 async function calibrate(plan,model,io){
-  const {styles,prompts,second,lengthAxis}=plan;
+  const {styles,prompts,lengthAxis}=plan;
   const {samples,collect}=plan;
   const items=[],reasons={};
   const rejected=reason=>{const k=reason||'other';reasons[k]=(reasons[k]||0)+1;};
@@ -153,41 +167,47 @@ async function calibrate(plan,model,io){
     return msg;
   };
   // Restore complete groups only. A partial draft is safe to generate again.
-  const replay=async(sign,keys,fn)=>{
-    if(keys.every(k=>io.load?.(k)))return fn();
-    return io.server(sign,fn);
-  };
-  // Revisit old neutral truncations once, before extraction fixes the signed replay indices.
-  const canRepair=samples&&!collect&&!io.load?.('initial')&&!io.load?.('s0-0');
+  const canRepair=samples&&!collect;
   const checkpoint=i=>{
     const value=io.load?.('q-'+i);
     return canRepair&&value?.skipped&&value.reason==='truncated'&&!value.neutralChecked?null:value;
   };
   const base=async()=>{
     const modes=plan.modes??await detectModes(io,model,collect);
-    const perQuestion=modes.length*2+Number(!collect&&modes.includes(true));
-    total=prompts.length*(perQuestion+(collect?0:modes.length*(second?5:1)));
+    const perQuestion=plan.originals?1:modes.length*2+Number(!collect&&modes.includes(true));
+    total=prompts.length*(perQuestion+(collect?0:modes.length));
     io.progress({stage:'ready',captureMode:modes.length===2?'both':modes[0]?'thinking':'direct',thinking:undefined,done,total});
     for(const [index,question] of prompts.entries()){
       const key='q-'+index,cached=checkpoint(index);
       if(cached){
         if(cached.skipped){
           skipped++;rejected(cached.reason);
-          if(!collect)total-=modes.length*(second?5:1);
+          if(!collect)total-=modes.length;
         }else{
-          if(cached.directFallback){directFallbacks++;total-=second?5:1;}
+          if(cached.directFallback){directFallbacks++;total--;}
           items.push(...cached.group);rows.push(...cached.buffer);
           bytes+=cached.buffer.reduce((n,line)=>n+line.length,0);
         }
         done=(index+1)*perQuestion;
         continue;
       }
-      const sample=samples?.[index],first=sample?.first??(index+(plan.offset||0))%2,other=1-first,group=[],buffer=[];
+      const sample=samples?.[index],first=plan.originals?1:sample?.first??(index+(plan.offset||0))%2,other=1-first,group=[],buffer=[];
       try{
         for(const thinking of modes){
           const item={question,thinking,first};
           let a,b;
-          if(sample){
+          if(plan.originals){
+            a={content:plan.originals[index]};
+            for(let attempt=1;attempt<=3;attempt++){
+              item.attempt=attempt;step('rewrite',item);
+              try{
+                b=await checked(thinking,directionPrompt(styles[0],question,a.content));
+                const issue=pairReason(a.content,b.content,true);
+                if(issue)fault(14,issue);
+                break;
+              }catch(e){if(e.stageCode!==14||attempt===3)throw e;}
+            }
+          }else if(sample){
             step('encode',item);
             a={content:sample.answers[first]};b={content:sample.answers[other]};
           }else{
@@ -236,7 +256,7 @@ async function calibrate(plan,model,io){
           if(sample)done++;
           pair[other]=await record(item,b.content);
           if(sample)done++;
-          buffer.push(...pair);item.anchor=a.content;
+          buffer.push(...pair);
           group.push(item);
         }
         io.commit?.(key,{group,buffer});
@@ -246,14 +266,14 @@ async function calibrate(plan,model,io){
           (e.stageCode===6||(e.stageCode===14&&['truncated','incomplete'].includes(e.reason)))){
           io.commit?.(key,{group,buffer,directFallback:true});
           items.push(...group);rows.push(...buffer);
-          directFallbacks++;total-=second?5:1;
+          directFallbacks++;total--;
           done=(index+1)*perQuestion;
           continue;
         }
         if(e.stageCode!==14)throw e;
         io.commit?.(key,{skipped:true,reason:e.reason,...(sample?{neutralChecked:true}:{})});rejected(e.reason);
         skipped++;
-        if(!collect)total-=modes.length*(second?5:1);
+        if(!collect)total-=modes.length;
       }
       done=(index+1)*perQuestion;
     }
@@ -265,56 +285,7 @@ async function calibrate(plan,model,io){
   if(collect){step('store');return items;}
   if(bytes>48*1024*1024)fault(15);
   step('extract');
-  await io.extract(rows,second?'initial':'final',n=>step('extract',null,n));
-  done+=items.length;
-  if(!second)return;
-  const refined=[];
-  for(const side of [0,1]){
-    const keys=items.map((_,i)=>'s'+side+'-'+i);
-    await replay(side===0?1:-1,keys,async()=>{
-      for(const [index,item] of items.entries()){
-        const key=keys[index],cached=io.load?.(key);
-        if(cached){
-          if(cached.invalid)item.invalid=cached.reason||'other';
-          else if(side===0)item.plus=cached.plus;
-          else{
-            refined.push({item,lines:cached.lines});
-            bytes+=cached.lines.reduce((n,line)=>n+line.length,0);
-          }
-          done++;continue;
-        }
-        step(side===0?'positive':'negative',item);
-        try{
-          if(!item.invalid){
-            const task=stylePrompt(styles[side],item.question,item.anchor,lengthAxis);
-            const m=await checked(item.thinking,task);
-            if(side===0)item.plus=m.content;
-            else{
-              const issue=pairReason(item.plus,m.content,lengthAxis);
-              if(issue)fault(14,issue);
-              refined.push({item,lines:[await record(item,item.plus),await record(item,m.content)]});
-            }
-          }
-        }catch(e){
-          if(e.stageCode!==14&&e.stageCode!==6)throw e;
-          item.invalid=e.stageCode===6?'context':e.reason||'other';
-        }
-        io.commit?.(key,item.invalid?{invalid:true,reason:item.invalid}:side===0?{plus:item.plus}:{lines:refined.at(-1).lines});
-        done++;
-      }
-    });
-  }
-  const validQuestions=new Set(refined.map(x=>x.item.question));
-  const invalid=new Map(items.filter(x=>x.invalid&&!validQuestions.has(x.question)).map(x=>[x.question,x.invalid]));
-  for(const reason of invalid.values())rejected(reason);
-  skipped+=invalid.size;
-  step('validate');
-  if(!refined.length||(!plan.partialOK&&new Set(refined.map(x=>x.item.first)).size!==2))fault(14);
-  for(const pair of refined)rows.push(...pair.lines);
-  total=done+rows.length/2;
-  if(bytes>48*1024*1024)fault(15);
-  step('refine');
-  await io.extract(rows,'final',n=>step('refine',null,n));
+  await io.extract(rows,'final',n=>step('extract',null,n));
 }
 async function port(){
   const s=net.createServer();
@@ -370,17 +341,17 @@ function runner(forge,p,dir,signal){
       }
       return res.json();
     },
-    async server(sign,fn){
+    async server(_,fn){
       signal.throwIfAborted();
-      io.progress({stage:sign===0?'loading':sign>0?'positive':'negative',thinking:undefined});
-      if(!sign&&owns()&&loaded.reusable){
+      io.progress({stage:'loading',thinking:undefined});
+      if(owns()&&loaded.reusable){
         borrowed=loaded;
         rt.warmup?.abort();
         base='http://127.0.0.1:'+loaded.port;
         await readyBase(()=>!owns());
         return fn();
       }
-      // The extractor and signed replay require exclusive access to the weights.
+      // The extractor requires exclusive access to the weights.
       await releaseBase();
       headers={Authorization:'Bearer '+auth};
       const n=await port();base='http://127.0.0.1:'+n;
@@ -388,7 +359,6 @@ function runner(forge,p,dir,signal){
         '--parallel','1','--jinja','--reasoning','auto','--reasoning-format','auto','--no-warmup','-c','8192',
         '-ngl',String(rt.config.gpuLayers??99),'-ub','256','--cache-ram','0'];
       if(rt.hasLazyEmbeddingTable(p.model))args.push('--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU');
-      if(sign)args.push('--control-vector-scaled',path.join(dir,'initial.gguf'),String(sign*0.6));
       const argv=await rt.launchArgs(bin,args);
       signal.throwIfAborted();
       const proc=forge.child=forge.launch(bin,argv,{cwd:rt.root,env:rt.buildServerEnv(),windowsHide:true,stdio:'ignore'});

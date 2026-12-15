@@ -5,15 +5,14 @@ async function openRecycle(){
   settingsTab='recycle';$('#chatView').hidden=true;$('#settingsView').hidden=false;renderHeader();renderSidebar();
   const rows=await api('recycle.list');if(sequence!==settingsSequence)return;
   const loc=isEn()?'en-US':'zh-CN';
-  $('#settingsView').innerHTML=`<div class="settings-shell recycle-shell"><div class="recycle-heading"><div><h1>${esc(t('回收仓'))}</h1><p class="settings-muted">${esc(tr(`${rows.length} 个会话 · 记录与附件一起保留，清空前可以恢复。`,`${rows.length} chats · history and attachments are kept and can be restored before emptying.`))}</p></div><button id="emptyRecycle" class="danger" ${rows.length?'':'disabled'}>${esc(t('一键清空'))}</button></div><div class="recycle-list">${rows.map(s=>`<article class="recycle-card"><div class="recycle-card-heading"><div><strong>${esc(s.title)}</strong><p class="item-sub">${esc(tr(`${s.message_count} 条消息 · ${s.attachments.length} 个附件`,`${s.message_count} messages · ${s.attachments.length} attachments`))} · ${new Date(s.deleted_at).toLocaleString(loc)}</p></div><div class="setting-actions"><button data-recycle-preview="${s.id}">${esc(t('查看'))}</button><button data-recycle-restore="${s.id}">${esc(t('恢复'))}</button></div></div>${s.attachments.length?`<div class="recycle-attachments">${s.attachments.map(a=>`<span>${icon('file-text',13)} ${esc(a.name)}</span>`).join('')}</div>`:''}<div class="recycle-preview" data-recycle-content="${s.id}" hidden></div></article>`).join('')||`<div class="empty-state">${esc(t('回收仓为空'))}</div>`}</div></div>`;
-  $('#emptyRecycle').onclick=()=>confirmAction(t('清空回收仓'),t('将永久删除回收仓中的全部记录及不再被其他会话使用的附件副本，此操作无法恢复。'),async()=>{
+  $('#settingsView').innerHTML=`<div class="settings-shell recycle-shell"><div class="recycle-heading"><div><h1>${esc(t('回收仓'))}</h1><p class="settings-muted">${esc(tr(`${rows.length} 个会话 · 清空时删除工作产物，上传附件独立保留。`,`${rows.length} chats · Emptying removes generated files and keeps uploads.`))}</p></div><button id="emptyRecycle" class="danger" ${rows.length?'':'disabled'}>${esc(t('一键清空'))}</button></div><div class="recycle-list">${rows.map(s=>`<article class="recycle-card"><div class="recycle-card-heading"><div><strong>${esc(s.title)}</strong><p class="item-sub">${esc(tr(`${s.message_count} 条消息 · ${s.attachments.length} 个附件`,`${s.message_count} messages · ${s.attachments.length} attachments`))} · ${new Date(s.deleted_at).toLocaleString(loc)}</p></div><div class="setting-actions"><button data-recycle-preview="${s.id}">${esc(t('查看'))}</button><button data-recycle-restore="${s.id}">${esc(t('恢复'))}</button></div></div>${s.attachments.length?`<div class="recycle-attachments">${s.attachments.map(a=>`<span>${icon('file-text',13)} ${esc(a.name)}</span>`).join('')}</div>`:''}<div class="recycle-preview" data-recycle-content="${s.id}" hidden></div></article>`).join('')||`<div class="empty-state">${esc(t('回收仓为空'))}</div>`}</div></div>`;
+  $('#emptyRecycle').onclick=()=>confirmAction(t('清空回收仓'),tr('将永久删除这些会话及其工作产物。上传附件和外部项目文件会保留。','Permanently delete these chats and their generated files? Uploads and external projects are kept.'),async()=>{
     const recycledIds=new Set(rows.map(s=>s.id));
-    const protectedAttachments=Object.entries(attachmentDrafts).filter(([id])=>!recycledIds.has(id)).flatMap(([,files])=>files.map(a=>a.id));
-    const result=await api('recycle.empty',{protectedAttachments});
+    const result=await api('recycle.empty');
     for(const id of recycledIds){delete drafts[id];delete attachmentDrafts[id];}
     localStorage.setItem('proficiency.drafts',JSON.stringify(drafts));localStorage.setItem('proficiency.attachmentDrafts',JSON.stringify(attachmentDrafts));
     if(current&&recycledIds.has(current.id))current=null;
-    await refresh();await openRecycle();notify(tr(`已清空 ${result.sessions} 个会话、${result.attachments} 个附件`,`Cleared ${result.sessions} chats and ${result.attachments} attachments`));
+    await refresh();await openRecycle();notify(tr(`已清空 ${result.sessions} 个会话及其工作产物`,`Cleared ${result.sessions} chats and generated files`));
   });
   document.querySelectorAll('[data-recycle-restore]').forEach(b=>b.onclick=guarded(async()=>{await api('recycle.restore',b.dataset.recycleRestore);await refresh();await openRecycle();notify(t('记录与附件已恢复'));}));
   document.querySelectorAll('[data-recycle-preview]').forEach(b=>b.onclick=guarded(async()=>{
@@ -97,7 +96,7 @@ function bindProjectLanding(){
   };
   if($('#projectBatchDelete'))$('#projectBatchDelete').onclick=()=>{
     const ids=[...projectBatchSelected];if(!ids.length)return;
-    confirmAction(tr(`移入回收仓（${ids.length} 条）`,`Move to Recycle Bin (${ids.length})`),t('所选会话与附件将移入回收仓，清空前可随时恢复。'),async()=>{
+    confirmAction(tr(`移入回收仓（${ids.length} 条）`,`Move to Recycle Bin (${ids.length})`),tr('所选会话将移入回收仓，清空前可恢复。','Move selected chats to the Recycle Bin?'),async()=>{
       for(const id of ids){await api('session.delete',id);}
       projectBatchSelected.clear();projectBatchMode=false;
       await refresh();renderMessages();renderHeader();
@@ -123,5 +122,28 @@ function bindProjectLanding(){
 }
 function sectionForm(section){form(section?t('重命名分区'):t('新建聊天分区'),input('name',t('分区名称'),section?.name),async v=>{await api('section.save',{...v,id:section?.id});if(!section)sidebarPreference('chatsCollapsed',false);});}
 function sectionMenu(id,anchor){const s=state.sections.find(s=>s.id===id);menu(anchor,[{label:t('在分区中新建对话'),run:()=>newChat({sectionId:id})},{label:t('重命名分区'),run:()=>sectionForm(s)},'-',{label:t('删除分区'),danger:true,run:()=>confirmAction(t('删除分区'),t('聊天会保留在未分组列表中。'),async()=>{await api('section.delete',id);})}]);}
-function sessionMenu(id,anchor){const s=state.sessions.find(s=>s.id===id);if(!s)return;menu(anchor,[{label:t('重命名'),run:()=>form(t('重命名会话'),input('title',t('会话名称'),s.title),async v=>{await api('session.update',{id,title:v.title});if(current?.id===id)current.title=v.title;})},{label:t('移动到项目'),children:[{label:t('项目外聊天'),active:!s.project_id,run:()=>moveSession(id,{projectId:null,sectionId:null})},...state.projects.map(p=>({label:p.name,active:s.project_id===p.id,run:()=>moveSession(id,{projectId:p.id,sectionId:null})}))]},...(s.project_id?[{label:t('移出项目'),run:()=>moveSession(id,{projectId:null,sectionId:null})}]:[]),{label:t('移动到聊天分区'),children:[{label:t('未分组'),active:!s.section_id&&!s.project_id,run:()=>moveSession(id,{sectionId:null,projectId:null})},...state.sections.map(g=>({label:g.name,active:s.section_id===g.id,run:()=>moveSession(id,{sectionId:g.id,projectId:null})}))]},{label:s.pinned?t('取消置顶'):t('置顶'),run:async()=>{await api('session.update',{id,pinned:!s.pinned});await refresh();}},{label:s.archived?t('恢复聊天'):t('归档'),run:async()=>{await api('session.update',{id,archived:!s.archived});await refresh();}},{label:t('导出 Markdown'),run:()=>api('session.export',id)},'-',{label:t('移入回收仓'),danger:true,run:async()=>{if(current?.id===id)saveDraft();await api('session.delete',id);if(current?.id===id){current=null;$('#prompt').value='';draftAttachments=[];renderAttachments();resizePrompt();renderMessages();renderHeader();updateSend();}await refresh();notify(t('会话与附件已移入回收仓'));}}]);}
-function projectMenu(id,anchor){const p=state.projects.find(p=>p.id===id);menu(anchor,[{label:t('在项目中新建对话'),run:()=>newChat({projectId:id})},{label:t('图标与项目设置'),run:()=>projectForm(p)},...(p.folder?[{label:t('打开文件夹'),run:()=>api('folder.open',id)}]:[]),'-',{label:t('删除项目'),danger:true,run:()=>confirmAction(t('删除项目'),t('项目内的全部会话和附件会一起移入回收仓，可在清空前恢复。'),async()=>{await api('project.delete',id);if(projectId===id)projectId=null;if(current?.project_id===id){current=null;$('#prompt').value='';draftAttachments=[];renderAttachments();resizePrompt();}renderMessages();updateSend();})}]);}
+function sessionMenu(id,anchor){const s=state.sessions.find(s=>s.id===id);if(!s)return;menu(anchor,[{label:t('重命名'),run:()=>form(t('重命名会话'),input('title',t('会话名称'),s.title),async v=>{await api('session.update',{id,title:v.title});if(current?.id===id)current.title=v.title;})},{label:t('移动到项目'),children:[{label:t('项目外聊天'),active:!s.project_id,run:()=>moveSession(id,{projectId:null,sectionId:null})},...state.projects.map(p=>({label:p.name,active:s.project_id===p.id,run:()=>moveSession(id,{projectId:p.id,sectionId:null})}))]},...(s.project_id?[{label:t('移出项目'),run:()=>moveSession(id,{projectId:null,sectionId:null})}]:[]),{label:t('移动到聊天分区'),children:[{label:t('未分组'),active:!s.section_id&&!s.project_id,run:()=>moveSession(id,{sectionId:null,projectId:null})},...state.sections.map(g=>({label:g.name,active:s.section_id===g.id,run:()=>moveSession(id,{sectionId:g.id,projectId:null})}))]},{label:s.pinned?t('取消置顶'):t('置顶'),run:async()=>{await api('session.update',{id,pinned:!s.pinned});await refresh();}},{label:s.archived?t('恢复聊天'):t('归档'),run:async()=>{await api('session.update',{id,archived:!s.archived});await refresh();}},{label:t('导出 Markdown'),run:()=>api('session.export',id)},'-',{label:t('移入回收仓'),danger:true,run:async()=>{if(current?.id===id)saveDraft();await api('session.delete',id);if(current?.id===id){current=null;$('#prompt').value='';draftAttachments=[];renderAttachments();resizePrompt();renderMessages();renderHeader();updateSend();}await refresh();notify(t('会话已移入回收仓'));}}]);}
+function projectMenu(id,anchor){const p=state.projects.find(p=>p.id===id);menu(anchor,[{label:t('在项目中新建对话'),run:()=>newChat({projectId:id})},{label:t('图标与项目设置'),run:()=>projectForm(p)},...(p.folder?[{label:t('打开文件夹'),run:()=>api('folder.open',id)}]:[]),'-',{label:t('删除项目'),danger:true,run:()=>confirmAction(t('删除项目'),tr('项目内全部会话将移入回收仓，清空前可恢复。','All project chats will move to the Recycle Bin.'),async()=>{await api('project.delete',id);if(projectId===id)projectId=null;if(current?.project_id===id){current=null;$('#prompt').value='';draftAttachments=[];renderAttachments();resizePrompt();}renderMessages();updateSend();})}]);}
+
+async function openAttachmentManager(){
+  const seq=++settingsSequence;
+  saveDraft();closeQuickPanel();settingsTab='attachments';
+  $('#chatView').hidden=true;$('#settingsView').hidden=false;renderHeader();renderSidebar();
+  const rows=await api('attachment.list');
+  if(seq!==settingsSequence)return;
+  const draftsInUse=new Set([...Object.values(attachmentDrafts).flat(),...draftAttachments].map(a=>a.id));
+  const size=n=>n<1024?n+' B':n<1048576?Math.ceil(n/1024)+' KB':(n/1048576).toFixed(2)+' MB';
+  const view=$('#settingsView');
+  view.innerHTML=`<div class="settings-shell recycle-shell"><div class="recycle-heading"><div><h1>${tr('附件管理','Attachments')}</h1>
+    <p class="settings-muted">${rows.length} · ${size(rows.reduce((sum,a)=>sum+a.size,0))} · ${tr('相同内容自动复用，清空回收仓不会删除附件。','Identical uploads are reused. Emptying the Recycle Bin keeps attachments.')}</p></div></div>
+    <div class="recycle-list">${rows.map(a=>{
+      const status=a.refs?tr('消息引用 '+a.refs,a.refs+' message references'):draftsInUse.has(a.id)?tr('草稿中','Draft'):'';
+      return `<article class="recycle-card"><div class="recycle-card-heading"><div><strong>${esc(a.name)}</strong><p class="item-sub">${size(a.size)} · ${status||tr('未使用','Unused')}</p></div><div class="setting-actions"><button data-locate="${esc(a.id)}">${tr('所在文件夹','Show in folder')}</button><button class="danger" data-remove="${esc(a.id)}" ${status?'disabled':''}>${tr('删除','Delete')}</button></div></div></article>`;
+    }).join('')||tr('暂无附件','No attachments')}</div></div>`;
+  view.querySelectorAll('[data-locate]').forEach(b=>b.onclick=guarded(()=>api('attachment.locate',b.dataset.locate)));
+  view.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>confirmAction(tr('删除附件','Delete attachment'),tr('仅删除工作台中的副本，保留原文件。','Only the imported copy will be deleted.'),async()=>{
+    await api('attachment.remove',b.dataset.remove);
+    if(settingsTab==='attachments')await openAttachmentManager();
+  }));
+}
+$('#attachmentManager').onclick=guarded(openAttachmentManager);

@@ -58,8 +58,7 @@ function pending(rt){
       const dir=location(rt,id),{name,model,plan}=metadata(dir);
       const files=fs.readdirSync(dir);
       const done=files.filter(f=>/^q-\d+\.json$/.test(f)).length;
-      const replay=files.filter(f=>/^s[01]-\d+\.json$/.test(f)).length;
-      jobs.push({id,name,model,collect:!!plan.collect,append:!!plan.append,done,total:plan.prompts.length,replay});
+      jobs.push({id,name,model,collect:!!plan.collect,append:!!plan.append,done,total:plan.prompts.length});
     }catch{/* Preserve unreadable user data. */}
   }
   return jobs;
@@ -74,30 +73,10 @@ function discard(rt,id){
     fs.unlinkSync(path.join(dir,e.name));
   fs.rmdirSync(dir);
 }
-function attach(run,io,cwd){
+function attach(run,io){
   const file=k=>path.join(run.dir,k+'.json');
   io.load=k=>fs.existsSync(file(k))?read(file(k)):null;
   io.commit=(k,v)=>atomic(file(k),JSON.stringify(v));
-  const extract=io.extract;
-  io.extract=async(lines,kind,progress)=>{
-    if(kind!=='initial')return extract(lines,kind,progress);
-    const src=path.join(cwd,'initial.gguf'),dest=path.join(run.dir,'initial.gguf');
-    const hash=crypto.createHash('sha256');
-    for(const line of lines)hash.update(line+'\n');
-    const key=hash.digest('hex');
-    const digest=data=>crypto.createHash('sha256').update(data).digest('hex');
-    const cached=io.load('initial');
-    if(cached?.key===key&&fs.lstatSync(dest,{throwIfNoEntry:false})?.isFile()){
-      const bytes=fs.readFileSync(dest);
-      if(digest(bytes)===cached.digest){
-        fs.writeFileSync(src,bytes,{flag:'wx'});progress(lines.length/2);return;
-      }
-    }
-    await extract(lines,kind,progress);
-    const bytes=fs.readFileSync(src);
-    atomic(dest,bytes);
-    io.commit('initial',{key,digest:digest(bytes)});
-  };
 }
 // Called after the app's single-instance lock and before any forge jobs.
 function cleanup(rt){

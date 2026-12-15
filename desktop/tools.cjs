@@ -1893,7 +1893,10 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
   if(missingGuides.length&&!getToolDefinitions(builtinTools,{plugins,kbDirs,root}).find(d=>d.function.name==='get_tool_guide')?.function.parameters.properties.topic.enum.includes(missingGuides[0]))return {ok:false,error:'所需工具能力未启用或依赖未安装：'+missingGuides[0]};
   if(missingGuides.length)return {ok:false,need_tool_guide:true,required_topics:missingGuides,next_call:{name:'get_tool_guide',arguments:{topic:missingGuides[0]}},error:'尚未执行。先读取对应说明，然后重新调用原工具；读取说明不代表任务完成。'};
   if(name==='tool_search'){return searchTools(args.query,{builtinTools,plugins,root});}
-  if(name==='run_shell'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execRunShell(root,args,{workRoot,requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
+  if(sessionId&&workRoot===path.join(root,'data','tool_outputs','sessions',sessionId,'workspace')){
+    fs.mkdirSync(workRoot,{recursive:true});
+  }
+  if(name==='run_shell'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execRunShell(root,args,{sessionId,workRoot,requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
   if(name==='read_file'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execReadFile(root,args,{workRoot});}
   if(name==='show_file'){
     if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');
@@ -1908,7 +1911,7 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
   if(name==='edit_file'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execEditFile(root,args,{workRoot,requestApproval,onStatus});}
   if(name==='search_files'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execSearchFiles(root,args,{workRoot});}
   if(name==='manage_files'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execManageFiles(root,args,{workRoot,requestApproval,onStatus,readonly:builtinTools?.mode==='readonly'});}
-  if(name==='browser_control'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execBrowserControl(root,args,{requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
+  if(name==='browser_control'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execBrowserControl(root,args,{sessionId,requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
   if(name==='desktop_gui'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execDesktopGui(root,args,{requestApproval,onStatus,signal,sessionId,visionActive,readonly:builtinTools?.mode==='readonly'});}
   if(name==='generate_image'&&readLoraGuides&&!readLoraGuides.has('sd_paint:overview'))return {ok:false,need_tool_guide:true,next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint'}},error:'尚未生图。先读取 sd_paint 中 models/sd_loras/_guide.txt 总则，再选择 LoRA 并读取明细。'};
   if(name==='generate_image'){if(!isToolEnabled(builtinTools,'generate_image'))throw Error('本地生图工具未启用');return generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,sdCfgScale,attachments,sessionAttachmentIds,sessionId,userText,readLoraGuides,onStatus,onImageReady,signal,latestImage});}

@@ -170,15 +170,15 @@ function singleConfig(rt,{model,file,enabled,scale,mode}){
 function saveSingle(rt,settings){rt.persistConfig(singleConfig(rt,settings));}
 function endpoints(values){
   if(values===undefined)return;
-  if(!Array.isArray(values)||values.length!==2||values.some(v=>typeof v!=='string'||v.length>16||/[\x00-\x1f]/.test(v)))throw Error('Invalid slider labels');
+  if(!Array.isArray(values)||values.length!==2||values.some(v=>typeof v!=='string'||v.length>16||/[\x00-\x1f]/.test(v)))throw Error('滑块标签每端最多 16 个字符，不能包含控制字符');
   const pair=values.map(v=>v.trim());
   if(!pair.some(Boolean))return;
-  if(!pair.every(Boolean)||pair[0]===pair[1])throw Error('请填写两个不同的短标签 / Enter two different labels');
+  if(!pair.every(Boolean)||pair[0]===pair[1])throw Error('请填写两个不同的短标签');
   return pair;
 }
 function rename(rt,{model,name,shared,labels}){
   const p=profile(rt,model),pair=endpoints(labels);
-  if(!pair)throw Error('Missing labels');
+  if(!pair)throw Error('请填写两个不同的短标签');
   if(shared){
     if(!singleState(rt,model).files.some(x=>x.name===name&&x.compatible))throw Error('Invalid shared vector');
   }else checkVector(p,path.join(p.dir,label(name)+'.gguf'));
@@ -320,11 +320,46 @@ function readBatch(rt,name){
 }
 const questionKey=q=>q.normalize('NFKC').replace(/\s/g,'').replace(/[?!.。]+$/u,'').toLowerCase()||q.trim();
 const presets=()=>corpus(path.join(__dirname,'prompts.txt'));
+function baselineRows(file,previous=[]){
+  const stat=fs.lstatSync(file,{throwIfNoEntry:false});
+  if(!stat?.isFile()||stat.size>48*1024*1024||path.extname(file).toLowerCase()!=='.json')
+    throw Error('请选择含问题和原回复的 JSON / Select a JSON file with original answers');
+  let samples;
+  try{samples=JSON.parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,'')).samples;}catch{}
+  if(!Array.isArray(samples)||!samples.length||samples.length>512)throw Error('底稿需要 1–512 题 / Expected 1–512 samples');
+  const seen=new Set(previous.map(questionKey)),originals=new Map();
+  for(const x of samples){
+    const q=x?.question,a=x?.answers?.[0]??x?.answer;
+    if(typeof q!=='string'||!q.trim()||typeof a!=='string'||!a.trim()||a.length>50000||(x.answers?.[1]!=null&&String(x.answers[1]).trim()))
+      throw Error('每题需要一个问题和一份原回复 / Expected one question and one original answer');
+    if(seen.has(questionKey(q)))continue;
+    seen.add(questionKey(q));originals.set(q,a);
+  }
+  return originals;
+}
+function baselineCount(rt){
+  try{return baselineRows(path.join(rt.root,'data','answers.json')).size;}catch{return 0;}
+}
+function rewritePlan(rt,req,prior){
+  const previous=prior?.samples.map(x=>x.question)||[];
+  const originals=baselineRows(req.questions||path.join(rt.root,'data','answers.json'),previous);
+  const fresh=[...originals.keys()],count=req.questions?fresh.length:prior?req.target-previous.length:req.count??fresh.length;
+  if(!Number.isInteger(count)||count<1||count>fresh.length||count+previous.length>512)throw Error('新题不足 / Not enough new questions');
+  const prompts=count===1?fresh.slice(0,1):require('./vector-sampler.cjs').sample(fresh,count,undefined,previous);
+  const direction=prior?.styles[0]??req.direction;
+  const plan=require('./vector-calibration.cjs').prepare({direction,captureMode:'auto'},()=>prompts,true);
+  return {...plan,originals:prompts.map(q=>originals.get(q)),partialOK:true,collect:true,append:!!prior};
+}
 function corpusPlan(rt,req,loadPresets=presets){
   const {prepare}=require('./vector-calibration.cjs');
+  if(req.collect&&!req.append&&req.direction!==undefined)return rewritePlan(rt,req);
   if(req.append||req.batch){
     const {model,styles,samples,lengthAxis,labels}=readBatch(rt,req.append?req.name:req.batch);
-    const options={...req,positiveStyle:styles[0],negativeStyle:styles[1],lengthAxis};
+    if(styles.length===1&&req.append){
+      if(model!==req.model)throw Error('请使用原语料模型 / Use the original corpus model');
+      return rewritePlan(rt,req,{samples,styles});
+    }
+    const options=styles.length===1?{...req,direction:styles[0]}:{...req,positiveStyle:styles[0],negativeStyle:styles[1],lengthAxis};
     const previous=samples.map(x=>x.question);
     if(!req.append){
       const plan=prepare(options,()=>previous,true);
@@ -342,7 +377,7 @@ function corpusPlan(rt,req,loadPresets=presets){
     if(count>fresh.length||count+samples.length>512)throw Error('剩余题目不足或超过 512 题 / Not enough new prompts or over 512 questions');
     const prompts=req.questions?fresh:
       require('./vector-sampler.cjs').sample(fresh,count,undefined,previous);
-    const plan=prepare({...options,captureMode:'auto',second:false},()=>prompts,true);
+    const plan=prepare({...options,captureMode:'auto'},()=>prompts,true);
     const offset=Number(samples.filter(x=>x.first===0).length>samples.length/2);
     return {...plan,labels:endpoints(labels),collect:true,append:true,offset,partialOK:true};
   }
@@ -353,7 +388,7 @@ function corpusPlan(rt,req,loadPresets=presets){
     const count=req.count??lines.length;
     return require('./vector-sampler.cjs').sample(lines,count);
   };
-  return {...prepare({...req,captureMode:'auto',second:false},load),labels:endpoints(req.labels),collect:true};
+  return {...prepare({...req,captureMode:'auto'},load),labels:endpoints(req.labels),collect:true};
 }
 function storeBatch(rt,name,model,plan,samples,runId='',partial=false){
   const dir=corpusDir(rt);
@@ -394,7 +429,6 @@ function saveProgress(rt,run,io){
 function previewRows(run){
   const io={},rows=[];
   checkpoints.attach(run,io);
-  let count=0;
   function include(lines){
     if(!Array.isArray(lines)||lines.length%2||lines.some(x=>typeof x!=='string'||!/^\d+(?: \d+)+$/.test(x)))
       throw Error('配对记录损坏 / Invalid pair data');
@@ -404,11 +438,6 @@ function previewRows(run){
     const record=io.load('q-'+i);
     if(!record||record.skipped)continue;
     include(record.buffer);
-    count+=record.buffer.length/2;
-  }
-  if(run.plan.second)for(let i=0;i<count;i++){
-    const refined=io.load('s1-'+i);
-    if(refined?.lines)include(refined.lines);
   }
   if(!rows.length)throw Error('尚无完整配对 / No completed pairs yet');
   if(rows.reduce((sum,line)=>sum+line.length,0)>48*1024*1024)throw Error('Batch too large');
@@ -559,4 +588,4 @@ class Forge {
     return this.status();
   }
 }
-module.exports={presets,renameStyle,deleteStyle,rename,corpusPlan,storeBatch,discover,saveSingle,libraryParts,profile,publish,list,save,mixArgs,Forge,pairs};
+module.exports={baselineCount,presets,renameStyle,deleteStyle,rename,corpusPlan,storeBatch,discover,saveSingle,libraryParts,profile,publish,list,save,mixArgs,Forge,pairs};

@@ -27,7 +27,7 @@ test('回收仓保留消息、思考、附件、项目关系及上下文，支�
     store.sessionDelete(id);store.projectDelete(project);store.recycleRestore(id);assert.equal(store.session(id).project_id,null);
   }finally{store.close();fs.rmSync(root,{recursive:true,force:true});}
 });
-test('一键清空级联删除记录和独占附件，保留正常会话、共用及草稿附件',async()=>{
+test('一键清空级联删除记录和会话产物，保留全部上传附件',async()=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'recycle-test-'));const store=new WorkspaceStore(TestDatabase,path.join(root,'workspace.sqlite'),{});
   try{
     const files=new Attachments(root,store),gone=store.sessionCreate(),live=store.sessionCreate();
@@ -37,7 +37,15 @@ test('一键清空级联删除记录和独占附件，保留正常会话、共�
     store.saveContextChunk(gone,{start_msg_id:m,end_msg_id:m,summary:'分段'},emptyState());
     store.messageAttachments(store.addMessage(live,'user','正常记录'),[shared.id]);
     const uniqueFile=store.db.prepare('SELECT file FROM attachment WHERE id=?').get(unique.id).file;
-    store.sessionDelete(gone);assert.deepEqual(files.emptyRecycle([draft.id]),{sessions:1,attachments:1});
+    const output=path.join(root,'data','tool_outputs','sessions',gone,'workspace');
+    fs.mkdirSync(output,{recursive:true});fs.writeFileSync(path.join(output,'demo.json'),'{}');
+    store.sessionDelete(gone);assert.deepEqual(files.emptyRecycle(),{sessions:1,attachments:0});
+    assert.equal(fs.existsSync(output),false);
+    assert.ok(fs.existsSync(uniqueFile));assert.ok(store.attachment(unique.id));
+    const duplicates=await Promise.all(['copy.txt','other.txt'].map(name=>files.import({name,base64:Buffer.from('unique.txt').toString('base64')})));
+    assert.ok(duplicates.every(a=>a.id===unique.id));assert.equal(files.list().length,3);
+    assert.throws(()=>files.remove(shared.id),/引用/);
+    files.remove(unique.id);
     assert.equal(fs.existsSync(uniqueFile),false);assert.equal(store.attachment(unique.id),null);assert.ok(store.attachment(shared.id));assert.ok(store.attachment(draft.id));
     assert.equal(store.recycleList().length,0);assert.equal(store.session(live).messages.length,1);
     for(const table of ['message','context_summary','context_chunk','context_anchor','context_archive'])assert.equal(store.db.prepare(`SELECT count(*) AS n FROM ${table} WHERE session_id=?`).get(gone).n,0);
@@ -63,4 +71,24 @@ test('删除项目把正常和归档会话一起回收，保留附件，且不�
   assert.equal(store.recycleList().find(s=>s.id===first).attachments[0].id,attachment.id);assert.equal(fs.readdirSync(files.directory).length,1);
   store.recycleRestore(first);assert.equal(store.session(first).messages[0].content,'项目正文');assert.equal(store.session(first).project_id,null);
  }finally{store.close();fs.rmSync(root,{recursive:true,force:true});}
+});
+
+test('independent chat workspaces and shared uploads',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'chat-files-'));
+  const store=new WorkspaceStore(TestDatabase,path.join(root,'workspace.sqlite'),{});
+  t.after(()=>{store.close();fs.rmSync(root,{recursive:true,force:true});});
+  const files=new Attachments(root,store);
+  const upload=name=>files.import({name,base64:Buffer.from('same').toString('base64')});
+  const [a,b]=await Promise.all([upload('a.txt'),upload('b.txt')]);
+  assert.equal(a.id,b.id);
+  const ids=[store.sessionCreate(),store.sessionCreate()];
+  const create=sessionId=>require('./tools.cjs').executeTool('edit_file',JSON.stringify({path:'hello.json',new_str:'{}',create_if_missing:true}),{
+    root,sessionId,workRoot:path.join(root,'data','tool_outputs','sessions',sessionId,'workspace'),builtinTools:{local_agent:true}
+  });
+  const [left,right]=await Promise.all(ids.map(create));
+  assert.notEqual(left.path,right.path);
+  store.sessionDelete(ids[0]);assert.ok(fs.existsSync(left.path));
+  files.emptyRecycle();
+  assert.ok(!fs.existsSync(left.path));assert.ok(fs.existsSync(right.path));
+  assert.ok(fs.existsSync(files.managedFile(a.id)));
 });

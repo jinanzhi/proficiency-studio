@@ -58,18 +58,18 @@ test('restart after one committed pair and one partial draft skips only the comm
   cp.discard(rt,run.id);
   assert.deepEqual(cp.pending(rt),[]);
 });
-test('restart during refinement keeps completed initial extraction and does not regenerate signed responses',async t=>{
+test('legacy tasks restart from complete first-round pairs without signed responses',async t=>{
   const {rt,restart}=fixture(t,false);
   const first=restart(),commit=first.io.commit;
-  first.io.commit=(k,v)=>{commit(k,v);if(k==='s1-0')throw Error('interrupted');};
+  first.io.commit=(k,v)=>{commit(k,v);if(k==='q-3')throw Error('interrupted');};
   await assert.rejects(first.start(),/interrupted/);
-  assert.equal(cp.pending(rt)[0].replay,5);
+  assert.equal(cp.pending(rt)[0].done,4);
   const next=restart();await next.start();
-  assert.deepEqual(next.signs,[-1]);
-  assert.equal(next.calls.length,3);
+  assert.deepEqual(next.signs,[]);
+  assert.equal(next.calls.length,0);
   assert.deepEqual(next.outputs.map(o=>o.kind),['final']);
   const rows=next.outputs[0].rows;
-  assert.equal(rows.length,16);
+  assert.equal(rows.length,8);
   rows.forEach((r,i)=>assert.equal(r.split(' ').at(-1),i%2?'66':'65'));
   const extractionOnly=restart();await extractionOnly.start();
   assert.deepEqual(extractionOnly.signs,[]);

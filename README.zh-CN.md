@@ -27,7 +27,7 @@
 
 [引擎补丁与编译说明](https://github.com/jinanzhi/igpu-moe-speculative-opt/blob/main/README.zh-CN.md) 提供 `--cvec-mode project`。编译后，把配套的可执行文件和动态库一起放入 `apps/llama/`。升级 llama.cpp 后需要重新核对补丁并编译。普通引擎仍可使用加法模式。
 
-在**模型管理 → 控制向量**里调节。可将兼容的 GGUF 放入 `control_vectors/`，或用内置题库制作配对语料。滑块归零即可停用该方向，保存后重新挂载模型生效。投影需要上面的补丁引擎。视觉默认关闭，可按模型开启。
+在**模型管理 → 控制向量**里调节。可将兼容的 GGUF 放入 `control_vectors/`，或填写一个改写方向制作配对语料。可自选 JSON 文件，或将默认抽样底稿放在 `data/answers.json`。格式示例为 `{"samples":[{"question":"什么是雨？","answer":"雨是从云中落下的水滴。"}]}`。模型逐题改写原回复，再用改写版与原回复的差异提取一轮向量。滑块归零即可停用该方向，保存后重新挂载模型生效。投影需要上面的补丁引擎。视觉默认关闭，可按模型开启。
 
 如需炼制向量，请使用 C++17 编译 [forge.cpp](tools/vector-forge/forge.cpp)，使用对应版本 llama.cpp 的 `include` 和 `ggml/include` 头文件，链接 llama、ggml、ggml-base。Windows 将程序放到 `apps/tools/vector-forge/vector-forge.exe`，macOS 放到 `apps/tools/vector-forge/vector-forge`。配套动态库放在程序旁或系统动态库搜索路径中。仓库不附带模型权重、个人语料和配置。macOS 目前为社区验证态。
 

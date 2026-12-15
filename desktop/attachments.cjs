@@ -19,11 +19,28 @@ function extractDocxWithMath(filePath,root){
 const textExtensions=new Set(['.txt','.md','.markdown','.csv','.tsv','.json','.jsonl','.xml','.html','.htm','.css','.js','.jsx','.ts','.tsx','.py','.rs','.go','.java','.c','.cpp','.h','.sql','.yaml','.yml','.toml','.ini','.log','.sh','.ps1','.vue','.svelte','.tex']);
 class Attachments{
   constructor(root,store){this.root=root;this.directory=path.join(root,'data','attachments');this.store=store;fs.mkdirSync(this.directory,{recursive:true});}
-  async import(file){
+  import(file){
+    const task=(this.pending||Promise.resolve()).then(()=>this.importOne(file));
+    this.pending=task.catch(()=>{});
+    return task;
+  }
+  async importOne(file){
     const name=path.basename(file.name||file.path||'附件'),extension=path.extname(name).toLowerCase();
     if(file.path){const stat=await fs.promises.stat(file.path);if(!stat.isFile()||stat.size>20*1024*1024)throw Error('单个附件最大 20 MB');}
     const bytes=file.path?await fs.promises.readFile(file.path):Buffer.from(String(file.base64||''),'base64');
     if(!bytes.length||bytes.length>20*1024*1024)throw Error('附件为空或超过 20 MB');
+    const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
+    const digest=hash(bytes);
+    for(const a of this.store.db.prepare('SELECT id,file FROM attachment WHERE size=?').all(bytes.length)){
+      if(path.dirname(a.file)!==this.directory)continue;
+      try{
+        const stat=await fs.promises.lstat(a.file);
+        if(stat.isFile()&&stat.size===bytes.length&&hash(await fs.promises.readFile(a.file))===digest){
+          const existing=this.store.attachment(a.id);
+          if(existing)return existing;
+        }
+      }catch(e){if(e.code!=='ENOENT')throw e;}
+    }
     let mime='text/plain',text='',preview='';
     if(['.png','.jpg','.jpeg','.webp','.gif','.bmp'].includes(extension)){
       const sharp=require('sharp');const metadata=await sharp(bytes).metadata();if(!metadata.width||!metadata.height)throw Error('无法读取图片');
@@ -61,21 +78,38 @@ class Attachments{
     for(const a of metadata||[]){const row=this.store.db.prepare('SELECT * FROM attachment WHERE id=?').get(typeof a==='string'?a:a.id);if(!row)throw Error('附件已不存在');if(row.mime.startsWith('image/')){body+='\n[图片附件：'+row.name+']';if(images){const bytes=require('sharp')(row.file).resize({width:2048,height:2048,fit:'inside',withoutEnlargement:true}).png().toBuffer();pictures.push(bytes.then(b=>({type:'image_url',image_url:{url:'data:image/png;base64,'+b.toString('base64')}})));}}else body+='\n\n<attachment name='+JSON.stringify(row.name)+' path='+JSON.stringify(row.file||'')+'>\n'+row.text+'\n</attachment>';}
     return Promise.all(pictures).then(items=>items.length?[{type:'text',text:body},...items]:body);
   }
-  emptyRecycle(protectedAttachments=[]){
-    const db=this.store.db;
-    const protectedIds=new Set(protectedAttachments);
-    const files=db.prepare(`SELECT a.* FROM attachment a WHERE
-      EXISTS(SELECT 1 FROM message m JOIN session s ON s.id=m.session_id,json_each(m.attachments) refs WHERE s.deleted_at IS NOT NULL AND refs.value=a.id)
-      AND NOT EXISTS(SELECT 1 FROM message m JOIN session s ON s.id=m.session_id,json_each(m.attachments) refs WHERE s.deleted_at IS NULL AND refs.value=a.id)`).all().filter(a=>!protectedIds.has(a.id));
-    // Only imported copies owned by this app can be removed. Original source files are untouched.
-    for(const a of files){if(path.dirname(path.resolve(a.file))!==path.resolve(this.directory))throw Error('附件位置不属于工作区，未执行清空');}
-    for(const a of files){try{fs.rmSync(a.file+'.json',{force:true});fs.unlinkSync(a.file);}catch(e){if(e.code!=='ENOENT')throw Error('附件无法删除，请关闭占用它的程序后重试：'+a.name);}}
-    const deletedIds=db.prepare('SELECT id FROM session WHERE deleted_at IS NOT NULL').all().map(r=>r.id);
-    const count=deletedIds.length;
-    db.transaction(()=>{db.prepare('DELETE FROM session WHERE deleted_at IS NOT NULL').run();for(const a of files)db.prepare('DELETE FROM attachment WHERE id=?').run(a.id);})();
-    const rootDir=path.resolve(this.directory,'..','..');
-    for(const sid of deletedIds){try{fs.rmSync(path.join(rootDir,'data','tool_outputs','sessions',String(sid)),{recursive:true,force:true});}catch{}}
-    return {sessions:count,attachments:files.length};
+  list(){
+    return this.store.db.prepare(`SELECT a.id,a.name,a.size,
+      (SELECT count(*) FROM message m,json_each(m.attachments) j WHERE j.value=a.id) AS refs
+      FROM attachment a ORDER BY a.rowid DESC`).all();
+  }
+  managedFile(id){
+    const row=this.store.db.prepare('SELECT file FROM attachment WHERE id=?').get(id);
+    if(!row||path.dirname(path.resolve(row.file))!==path.resolve(this.directory)||path.parse(row.file).name!==id||
+      fs.realpathSync(this.directory)!==path.join(fs.realpathSync(this.root),'data','attachments'))throw Error('附件路径无效');
+    return row.file;
+  }
+  remove(id){
+    const file=this.managedFile(id),db=this.store.db;
+    if(db.prepare('SELECT 1 FROM message m,json_each(m.attachments) j WHERE j.value=? LIMIT 1').get(id))throw Error('附件仍被会话引用');
+    for(const target of [file+'.json',file])fs.rmSync(target,{force:true});
+    db.prepare('DELETE FROM attachment WHERE id=?').run(id);
+  }
+  emptyRecycle(){
+    const db=this.store.db,ids=db.prepare('SELECT id FROM session WHERE deleted_at IS NOT NULL').all();
+    const dir=path.resolve(this.root,'data','tool_outputs','sessions');
+    if(fs.existsSync(dir)){
+      const canonical=path.join(fs.realpathSync(this.root),'data','tool_outputs','sessions');
+      if(fs.realpathSync(dir)!==canonical)throw Error('会话产物目录不能是链接');
+      for(const {id} of ids){
+        if(!/^[a-f0-9-]{36}$/i.test(id))throw Error('会话编号无效');
+        const target=path.join(dir,id);
+        if(fs.existsSync(target)&&fs.realpathSync(target)!==path.join(canonical,id))throw Error('会话目录不能是链接');
+        fs.rmSync(target,{recursive:true,force:true});
+      }
+    }
+    db.prepare('DELETE FROM session WHERE deleted_at IS NOT NULL').run();
+    return {sessions:ids.length,attachments:0};
   }
   chunkText(text,size=1200,overlap=120){
     const raw=String(text||'').replace(/\r\n/g,'\n').trim();

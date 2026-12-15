@@ -554,8 +554,8 @@ test('preview uses complete base and refinement pairs without consuming the orig
   io.commit('s1-1',{lines:['1 9 6','1 9 7']});
   const before=forge.pending();
   cal.runner=(job,p,dir)=>({async extract(rows,kind,progress){
-    assert.deepEqual(rows,['1 9 2','1 9 3','1 9 4','1 9 5','1 9 6','1 9 7']);
-    fs.copyFileSync(source,path.join(dir,'final.gguf'));progress(3);
+    assert.deepEqual(rows,['1 9 2','1 9 3','1 9 4','1 9 5']);
+    fs.copyFileSync(source,path.join(dir,'final.gguf'));progress(2);
   }});
   const names=new Set();
   for(let i=0;i<2;i++){

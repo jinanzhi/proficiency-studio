@@ -3,6 +3,8 @@ const STORAGE_KEY='proficiency.lang';
 const SUPPORTED=['zh-CN','en'];
 
 const EN_DICT={
+  '滑块标签每端最多 16 个字符，不能包含控制字符':'Each slider label can have up to 16 characters and no control characters.',
+  '请填写两个不同的短标签':'Enter two different labels',
   // App & Branding
   '熟练度系统':'Proficiency Studio',
   '熟练度系统 · 本地工作台':'Proficiency Studio · Local Workbench',
@@ -66,7 +68,7 @@ const EN_DICT={
   '归档':'Archive',
   '导出 Markdown':'Export Markdown',
   '移入回收仓':'Move to Recycle Bin',
-  '会话与附件已移入回收仓':'Chat and attachments moved to Recycle Bin',
+  '附件管理':'Attachments','会话与附件已移入回收仓':'Chat and attachments moved to Recycle Bin',
   '会话已移入回收仓':'Chat moved to Recycle Bin',
   '在项目中新建对话':'New chat in project',
   '在此项目中新建对话':'New chat in this project',
