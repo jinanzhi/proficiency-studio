@@ -5,6 +5,174 @@ const os=require('node:os');
 const path=require('node:path');
 const {Runtime}=require('./runtime.cjs');
 const pause=ms=>new Promise(r=>setTimeout(r,ms));
+test('Qwen4 saver skips the draft only above 64K, preserving the per-model preference',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'memory-draft-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root),model='Huihui-Qwen4-35B-A3B-UD.gguf',dir=path.join(root,'models');
+  fs.mkdirSync(path.join(dir,'drafters'),{recursive:true});
+  fs.writeFileSync(path.join(dir,model),'GGUF');
+  fs.writeFileSync(path.join(dir,'drafters','mtp-Qwen4-35B-A3B.gguf'),'GGUF');
+  r.save({model,context:65536,mtpEnabled:true});
+  assert.ok(r.buildServerArgs(model).includes('--model-draft'));
+  r.save({context:131072});
+  const args=r.buildServerArgs(model);
+  assert.ok(!args.includes('--model-draft')&&!args.includes('--spec-type'));
+  assert.equal(r.config.mtpModels[model],true);
+  r.save({memorySaver:false});
+  assert.ok(r.buildServerArgs(model).includes('--model-draft'));
+  r.save({memorySaver:true,context:32768});
+  assert.ok(r.buildServerArgs(model).includes('--model-draft'));
+});
+test('memory saver limits launch buffers without overwriting user preferences',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'mem-saver-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root);
+  r.save({ubatchSize:1024,context:65536});
+  const read=(args,flag)=>args.includes(flag)?args[args.indexOf(flag)+1]:undefined;
+  const args=r.buildServerArgs('Qwen4-35B-A3B.gguf');
+  assert.equal(read(args,'-ub'),'256');
+  assert.equal(read(args,'-c'),'65536');
+  assert.equal(read(args,'--cache-type-k'),'q4_0');
+  assert.equal(read(args,'--cache-ram'),'0');
+  assert.equal(read(args,'--ctx-checkpoints'),'4');
+  assert.equal(read(args,'--sleep-idle-seconds'),'900');
+  assert.equal(r.config.ubatchSize,1024);
+  r.save({memorySaver:false,idleMinutes:0});
+  const restored=new Runtime(root).buildServerArgs('Qwen4-35B-A3B.gguf');
+  assert.equal(read(restored,'-ub'),'1024');
+  for(const flag of ['--cache-ram','--ctx-checkpoints','--sleep-idle-seconds'])assert.ok(!restored.includes(flag));
+  assert.throws(()=>r.save({idleMinutes:-1}));
+  r.save({memorySaver:true,idleMinutes:5,ubatchSize:128});
+  assert.equal(read(r.buildServerArgs('Gemma4.gguf'),'-ub'),'128');
+  assert.equal(read(r.buildServerArgs('Gemma4.gguf'),'--sleep-idle-seconds'),'300');
+});
+test('status polling leaves sleeping engines asleep, explicit use wakes without restart',async t=>{
+  const old=global.fetch,root=fs.mkdtempSync(path.join(os.tmpdir(),'mem-sleep-'));
+  t.after(()=>{global.fetch=old;fs.rmSync(root,{recursive:true,force:true});});
+  const r=new Runtime(root),calls=[],child={};
+  r.child=child;r.nextSleepCheck=0;
+  global.fetch=async url=>{calls.push(new URL(url).pathname);return Response.json({is_sleeping:true});};
+  assert.equal((await r.status()).sleeping,true);
+  assert.equal((await r.status()).sleeping,true);
+  assert.deepEqual(calls,['/health','/props','/health']);
+  await r.ensureReady();
+  assert.equal(calls.at(-1),'/lora-adapters');
+  assert.equal(r.child,child);
+  assert.equal((await r.status()).sleeping,false);
+});
+test('Dark Craving v3 uses its matching projector and Gemma 4 26B draft only',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'dark-vision-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root),dir=path.join(root,'models');
+  fs.mkdirSync(path.join(dir,'drafters'),{recursive:true});
+  const model='Dark-Craving-26B-A4B-v3.0.i1-Q4_K_M_hb16.gguf';
+  const mm='mmproj-Dark-Craving-26b-v3.0-BF16.gguf';
+  const draft=path.join(dir,'drafters','mtp-gemma-4-26B-A4B-it-Q8_0.gguf');
+  for(const f of [path.join(dir,model),path.join(dir,mm),draft])fs.writeFileSync(f,'GGUF');
+  assert.equal(r.resolveVisionProjector(model),mm);
+  assert.equal(r.resolveVisionProjector('Gemma4-26B-A4B.gguf'),'');
+  assert.equal(r.resolveVisionProjector(model.replace('v3.0','v2.0')),'');
+  assert.equal(r.findDrafter(model),draft);
+  assert.deepEqual(r.models().map(m=>m.name),[model]);
+});
+test('STEM is automatic only for compatible Qwen4 models and remembers individual opt-outs',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'stem-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root),file='qwen4_stem_rft_v4.gguf',other='manual.gguf';
+  const first='Huihui-Qwen4-35B-A3B-UD.gguf',second='Qwen4-35B-A3B-GSQ.gguf';
+  fs.mkdirSync(path.join(root,'models'));
+  for(const model of [first,second,'Gemma4.gguf','Qwen3.6-35B-A3B.gguf','Qwen4-9B.gguf']){
+    fs.writeFileSync(path.join(root,'models',model),'GGUF');
+  }
+  assert.equal(r.stemSettings(first),null);
+  for(const f of [file,other])fs.writeFileSync(path.join(root,'loras',f),'GGUF');
+  assert.deepEqual(Object.keys(r.scanInventory().stemMap).sort(),[first,second]);
+  assert.equal(r.stemSettings(first).scale,0.5);
+  assert.deepEqual(r.loras().map(l=>l.name),[other]);
+  r.saveStem(first,{enabled:false,scale:0.4});
+  assert.equal(new Runtime(root).stemSettings(first).enabled,false);
+  assert.ok(!r.buildServerArgs(first).includes('--lora-scaled'));
+  assert.ok(r.buildServerArgs(second).includes('--lora-scaled'));
+  r.save({model:first,stem:{enabled:true,scale:0.7},lora:other,loraScale:0.6});
+  const args=await r.launchArgs('mock',r.buildServerArgs(first,'',path.join(root,'loras',other)),
+    (bin,args,options,cb)=>cb(null,'--lora-scaled FNAME:SCALE',''));
+  assert.deepEqual(args.filter(x=>x.includes('.gguf:')).map(x=>path.basename(x)),[file+':0.7',other+':0.6']);
+  assert.throws(()=>r.saveStem(first,{enabled:true,scale:NaN}));
+});
+test('STEM image/text POST preserves other adapter scales and ignores unowned engines',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'stem-switch-'));
+  const old=global.fetch;
+  t.after(()=>{global.fetch=old;fs.rmSync(root,{recursive:true,force:true});});
+  const r=new Runtime(root),posts=[];
+  global.fetch=async(url,opts)=>{
+    assert.equal(url,'http://127.0.0.1:4444/lora-adapters');
+    if(!opts.method)return Response.json([{id:0,path:'other.gguf',scale:0.8},{id:1,path:'loras/qwen4_stem_rft_v4.gguf',scale:0}]);
+    posts.push(JSON.parse(opts.body));return Response.json({success:true});
+  };
+  const child={};r.activeStem={child,port:4444,scale:0.5};
+  await r.prepareStemTurn(false);
+  assert.equal(posts.length,0);
+  r.child=child;
+  for(const image of [false,true,false])await r.prepareStemTurn(image);
+  assert.deepEqual(posts.map(a=>a[0].scale),[0.5,0,0.5]);
+  Object.assign(r.activeStem,{multiple:true,scale:0.7});
+  await r.prepareStemTurn(true);await r.prepareStemTurn(false);
+  assert.deepEqual(posts.slice(-2),[0,0.7].map(scale=>[{id:0,scale:0.8},{id:1,scale}]));
+  global.fetch=async()=>new Response('',{status:503});
+  await assert.rejects(r.prepareStemTurn(false),/503/);
+});
+test('Inkling prefers the mainline BF16 draft only after the download completes',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'inkling-draft-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root),dir=path.join(root,'models','drafters');
+  fs.mkdirSync(dir,{recursive:true});
+  const model='Inkling-2-Mini-Unbound-Q4.gguf';
+  const q8=path.join(dir,'dspark-Inkling-2-Mini-Q8_0.gguf');
+  const bf=path.join(dir,'dspark-Inkling-2-Mini-BF16-mainline.gguf');
+  fs.writeFileSync(q8,'GGUF');
+  fs.writeFileSync(bf+'.part','GGUF');
+  assert.equal(r.findDrafter(model),q8);
+  fs.renameSync(bf+'.part',bf);
+  assert.equal(r.mtpCapability(model).drafterPath,bf);
+  assert.equal(r.mtpCapability(model).specType,'draft-dspark');
+});
+test('automatic CPU vision matches model version and size, ignores old switches and missing files',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'vision-auto-'));
+  try{
+    const r=new Runtime(root),dir=path.join(root,'models');
+    fs.mkdirSync(dir);
+    const model='Huihui-Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf';
+    const proj='mmproj-Qwen4-35B-A3B-Heretic-BF16.gguf';
+    const old='mmproj-Qwen3.6-35B-A3B-f16.gguf';
+    const mini='mmproj-Inkling-2-Mini-Q8_0.gguf';
+    for(const file of [model,proj,old,mini])fs.writeFileSync(path.join(dir,file),'GGUF');
+    r.save({model,visionEnabled:false,mmproj:'missing.gguf',visionProjectors:{[model]:old}});
+    assert.equal(r.scanInventory().config.visionProjectors[model],proj);
+    assert.equal(r.resolveVisionProjector('Inkling-2-Mini-Unbound-Q4.gguf'),mini);
+    assert.equal(r.resolveVisionProjector('Qwen3.6-35B-A3B-APEX.gguf'),old);
+    for(const other of ['Qwen4-9B.gguf','Qwen3.5-35B-A3B.gguf','Gemma4-35B-A3B.gguf','Qwen4-35B-A4B.gguf']){
+      assert.equal(r.resolveVisionProjector(other),'');
+    }
+    assert.ok(!r.buildServerArgs(model).includes('--mmproj'));
+    r.save({model,vision:true});
+    const args=r.buildServerArgs(model);
+    assert.equal(args[args.indexOf('--mmproj')+1],path.join(dir,proj));
+    assert.ok(args.includes('--no-mmproj-offload'));
+    fs.unlinkSync(path.join(dir,proj));
+    assert.ok(!r.buildServerArgs(model).some(v=>v.includes('mmproj')));
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+});
+test('Qwen4 full vocabulary draft is preferred while other families keep their own draft',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'draft-auto-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const r=new Runtime(root),dir=path.join(root,'models','drafters');
+  fs.mkdirSync(dir,{recursive:true});
+  const fresh='mtp-Qwen4-35B-A3B-Q4_K-full-vocab-Q4_0-tables.gguf';
+  const gemma='mtp-gemma-4-12b-it.gguf';
+  for(const file of [fresh,gemma,'mtp-Qwen4-35B-A3B-Heretic-Q4_K_M.gguf'])fs.writeFileSync(path.join(dir,file),'GGUF');
+  assert.equal(r.findDrafter('Qwen4-35B-A3B-Unbound.gguf'),path.join(dir,fresh));
+  assert.equal(r.findDrafter('gemma-4-12b.gguf'),path.join(dir,gemma));
+});
 test('KV cache auto uses the launch model and context limit, manual modes take priority',t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'kv-args-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
@@ -465,4 +633,171 @@ test('control-vector 按模型独立记忆、自动挂载并正确生成 --contr
   }finally{
     fs.rmSync(tmp,{recursive:true,force:true});
   }
+});
+test('background warmup exercises speculative decoding and yields to the first real message',async t=>{
+  const old=global.fetch,root=fs.mkdtempSync(path.join(os.tmpdir(),'warmup-'));
+  t.after(()=>{global.fetch=old;fs.rmSync(root,{recursive:true,force:true});});
+  const r=new Runtime(root),child=r.child={},requests=[];
+  r.health=async()=>({online:true,owned:true});
+  global.fetch=async(url,options)=>{
+    if(url.endsWith('/health'))return Response.json({});
+    requests.push(JSON.parse(options.body));
+    if(requests.length===1)return new Promise((resolve,reject)=>{
+      options.signal.addEventListener('abort',()=>reject(Error('cancelled')),{once:true});
+    });
+    return Response.json({});
+  };
+  const first=r.scheduleBackgroundWarmup(child,true);
+  await pause(0);
+  assert.equal(requests[0].max_tokens,6);
+  const controller=r.warmup;
+  await r.ensureReady();
+  assert.ok(controller.signal.aborted);
+  await first;
+  assert.equal(r.warmup,null);
+  const second=r.scheduleBackgroundWarmup(child,true);
+  await r.ensureReady();
+  await second;
+  assert.equal(requests.length,1);
+  await r.scheduleBackgroundWarmup(child,false);
+  assert.equal(requests[1].max_tokens,1);
+});
+test('Arc selects compatible tensor kernels on Windows and has a complete fallback',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'arc-profile-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const rt=new Runtime(root);
+  rt.buildServerEnv=()=>({});
+  rt.resolveServerBinary=()=>path.join(root,'apps','llama','llama-server.exe');
+  const dir=path.join(root,'apps','llama_arc_qwen4');
+  fs.mkdirSync(dir,{recursive:true});
+  const model=path.join(root,'models','future-rename.gguf');
+  fs.mkdirSync(path.dirname(model),{recursive:true});
+  fs.writeFileSync(model,arcFixture(21));
+  const args=['-m',model,'--model-draft','mtp-Qwen4-35B-A3B-Q4_K-full-vocab-Q4_0-tables.gguf','--spec-type','draft-mtp','--spec-draft-n-max','1','-c','32768','--cache-type-k','q8_0','--cache-type-v','q8_0','--flash-attn','on','-ngl','99'];
+  const checkFallback=a=>{
+    const r=rt.selectLaunch(a,22*1024**3);
+    assert.equal(r.bin,rt.resolveServerBinary());
+    assert.equal(r.accelerated,false);
+    assert.equal(r.env.PS_MTP_SHORT,undefined);
+  };
+  for(const file of ['llama-server.exe','llama-server-impl.dll','ggml.dll','ggml-base.dll','ggml-cpu.dll','ggml-vulkan.dll','llama-common.dll','llama.dll','mtmd.dll']){
+    checkFallback(args);fs.writeFileSync(path.join(dir,file),'test');
+  }
+  assert.equal(rt.selectLaunch(args,22*1024**3-1).accelerated,process.platform==='win32');
+  const route=rt.selectLaunch(args,22*1024**3);
+  assert.equal(route.accelerated,process.platform==='win32');
+  if(route.accelerated){
+    assert.equal(route.bin,path.join(dir,'llama-server.exe'));
+    assert.equal(route.env.GGML_VK_MAX_NODES_PER_SUBMIT,'256');
+    rt.buildServerEnv=()=>({GGML_VK_MAX_NODES_PER_SUBMIT:'100'});
+    assert.equal(rt.selectLaunch(args).env.GGML_VK_MAX_NODES_PER_SUBMIT,'100');
+    rt.buildServerEnv=()=>({});
+    for(const key of ['PS_ARC_EXPERT','PS_IQ3_DOT'])assert.equal(route.env[key],'1');
+    assert.equal(route.env.PS_MTP_SHORT,undefined);
+  }
+  for(const [flag,value] of Object.entries({'-m':'Qwen4-35B-A3B-GSQ.gguf','-c':'65536','--model-draft':'other.gguf','--spec-type':'draft-dspark','--spec-draft-n-max':'2','--flash-attn':'off','--cache-type-v':'q4_0','-ngl':'0'})){
+    const other=args.slice();other[other.indexOf(flag)+1]=value;
+    if(['-m','--spec-type','-ngl'].includes(flag))checkFallback(other);
+    else assert.equal(rt.selectLaunch(other).accelerated,route.accelerated);
+  }
+  checkFallback(args.slice(0,2));
+  rt.config.controlVectorEnabled=true;assert.equal(rt.selectLaunch(args).accelerated,route.accelerated);rt.config.controlVectorEnabled=false;
+  rt.config.lora='manual.gguf';assert.equal(rt.selectLaunch(args).accelerated,route.accelerated);rt.config.lora='';
+  rt.buildServerEnv=()=>({PS_MTP_SHORT:'1',PS_ARC_OUTPUT:'1'});
+  assert.equal(rt.selectLaunch(args).env.PS_MTP_SHORT,undefined);
+  rt.buildServerEnv=()=>({PS_DISABLE_ARC:'1'});checkFallback(args);
+  rt.buildServerEnv=()=>({LLAMA_BIN:'custom'});checkFallback(args);
+});
+
+function arcFixture(type){
+  const u=n=>{const b=Buffer.alloc(4);b.writeUInt32LE(n);return b;};
+  const count=n=>Buffer.concat([u(n),u(0)]);
+  const str=s=>Buffer.concat([count(s.length),Buffer.from(s)]);
+  return Buffer.concat([Buffer.from('GGUF'),u(3),count(1),count(1),str('general.architecture'),u(8),str('newmoe'),
+    str('blk.3.ffn_down_exps.weight'),u(3),count(512),count(2048),count(256),u(type),count(0),Buffer.alloc(64)]);
+}
+test('Arc GGUF directory rejects broken headers and refreshes changed quantization',t=>{
+  const arc=require('./arc-profile.cjs');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'arc-read-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const file=path.join(root,'any.gguf');
+  fs.writeFileSync(file,arcFixture(23));
+  assert.deepEqual(arc.flagsFor([file]),{PS_ARC_EXPERT:'1'});
+  assert.deepEqual(arc.flagsFor([file,file+'missing']),{});
+  fs.writeFileSync(file,Buffer.concat([arcFixture(2),Buffer.alloc(10)]));
+  assert.deepEqual(arc.flagsFor([file]),{});
+  fs.writeFileSync(file,arcFixture(21).subarray(0,35));
+  assert.deepEqual(arc.flagsFor([file]),{});
+});
+test('Arc reads experts on later shards and requires a verified MTP vocabulary',()=>{
+  const arc=require('./arc-profile.cjs');
+  const meta={'general.architecture':'qwen4exp','qwen4exp.embedding_length':2048,'qwen4exp.block_count':41,'qwen4exp.expert_count':256,'qwen4exp.nextn_predict_layers':1};
+  const tokens='b7f4906b5bf6a845baf3f41fdcdcd70f0f2f234eb702aabb830ce1536604e5d6';
+  const parts=[{meta:{...meta,'split.count':2,'split.no':0},tokens,output:14,experts:new Set()},
+    {meta:{'split.count':2,'split.no':1},experts:new Set([21])},{meta,tokens,output:2,nextn:true}];
+  const select=(files=[0,1],draft=2)=>arc.flagsFor(files,draft,i=>parts[i]);
+  const expert={PS_IQ3_DOT:'1',PS_ARC_EXPERT:'1'};
+  assert.deepEqual(select(),{...expert,PS_ARC_OUTPUT:'1',PS_MTP_SHORT:'1'});
+  assert.deepEqual(select([0]),{});
+  assert.deepEqual(select([0,1],null),expert);
+  parts[2].tokens='other';
+  assert.deepEqual(select(),expert);
+  parts[2].tokens=tokens;parts[2].output=14;
+  assert.deepEqual(select(),expert);
+  parts[1].experts.clear();parts[2].output=2;
+  assert.deepEqual(select(),{PS_ARC_OUTPUT:'1',PS_MTP_SHORT:'1'});
+});
+
+test('Arc hashes the complete GGUF vocabulary across reader windows',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'arc-tokens-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const file=path.join(root,'tokens.gguf'),fixture=arcFixture(21);
+  const name=Buffer.from('tokenizer.ggml.tokens');
+  const array=Buffer.alloc(8+name.length+16);
+  array.writeBigUInt64LE(BigInt(name.length));
+  name.copy(array,8);
+  array.writeUInt32LE(9,8+name.length);
+  array.writeUInt32LE(8,12+name.length);
+  array.writeBigUInt64LE(248320n,16+name.length);
+  const raw=Buffer.alloc(248320*9);
+  for(let i=0;i<248320;i++){raw[i*9]=1;raw[i*9+8]=i%251;}
+  fixture.writeUInt32LE(2,16);
+  fs.writeFileSync(file,Buffer.concat([fixture.subarray(0,24),array,raw,fixture.subarray(24)]));
+  const info=require('./arc-profile.cjs').inspect(file);
+  assert.equal(info.tokens,require('node:crypto').createHash('sha256').update(raw).digest('hex'));
+  assert.equal(info.experts.has(21),true);
+});
+
+test('vision opt-out is per model, persists, keeps availability and does not disable STEM',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'vision-choice-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const rt=new Runtime(root),dir=path.join(root,'models');
+  const first='Huihui-Qwen4-35B-A3B-UD.gguf',second='Qwen4-35B-A3B-GSQ.gguf';
+  const proj='mmproj-Qwen4-35B-A3B-Heretic-BF16.gguf';
+  fs.mkdirSync(dir);
+  for(const file of [first,second,proj])fs.writeFileSync(path.join(dir,file),'GGUF');
+  fs.writeFileSync(path.join(root,'loras','qwen4_stem_rft_v4.gguf'),'GGUF');
+  assert.equal(rt.resolveVisionProjector(first),proj);
+  assert.equal(rt.enabledVisionProjector(first),'');
+  assert.ok(!rt.buildServerArgs(first,proj).includes('--mmproj'));
+  rt.save({model:first,vision:true});
+  assert.equal(new Runtime(root).enabledVisionProjector(),proj);
+  assert.equal(rt.enabledVisionProjector(second),'');
+  rt.save({model:first,vision:false});
+  const fresh=new Runtime(root),inventory=fresh.scanInventory();
+  assert.equal(inventory.visionMatches[first],proj);
+  assert.equal(inventory.config.visionProjectors[first],undefined);
+  assert.equal(inventory.config.visionEnabled,false);
+  assert.equal(fresh.resolveVisionProjector(),'');
+  assert.equal(fresh.resolveVisionProjector(second),proj);
+  for(const args of [fresh.buildServerArgs(first),fresh.buildServerArgs(first,proj)]){
+    assert.ok(!args.includes('--mmproj')&&!args.includes('--no-mmproj-offload'));
+    assert.ok(args.includes('--lora-scaled'));
+  }
+  fresh.save({model:second});fresh.save({model:first});
+  assert.equal(fresh.resolveVisionProjector(),'');
+  assert.throws(()=>fresh.save({vision:'false'}),/Invalid vision/);
+  fresh.save({vision:true});
+  assert.equal(new Runtime(root).resolveVisionProjector(),proj);
+  assert.ok(fresh.buildServerArgs(first).includes('--no-mmproj-offload'));
 });

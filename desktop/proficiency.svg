@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <defs>
+    <path id="spark" d="M381 77A66 66 0 0 0 447 143A66 66 0 0 0 381 209A66 66 0 0 0 315 143A66 66 0 0 0 381 77Z"/>
+    <radialGradient id="green" cx="32%" cy="73%" r="36%">
+      <stop stop-color="#34A853" offset=".35"/><stop stop-color="#34A853" stop-opacity="0" offset="1"/>
+    </radialGradient>
+    <radialGradient id="gold" cx="21%" cy="46%" r="34%">
+      <stop stop-color="#FBBC04" offset=".45"/><stop stop-color="#FBBC04" stop-opacity="0" offset="1"/>
+    </radialGradient>
+    <radialGradient id="red" cx="43%" cy="23%" r="36%">
+      <stop stop-color="#EA4335" offset=".45"/><stop stop-color="#EA4335" stop-opacity="0" offset="1"/>
+    </radialGradient>
+  </defs>
+  <rect x="16" y="16" width="480" height="480" rx="122" fill="#fffdf8" stroke="#d9d6cf" stroke-width="5"/>
+  <path fill="#D97757" d="M403.72,229.95C417.47,295.48 386.21,363.94 324.5,396.44C262.79,428.94 185.35,417.16 135.24,364.73C85.13,312.3 74.83,231.57 112.89,166.58C150.95,101.59 218,72 280,83A33 33 0 0 1 271,148C231,140 187.34,152.47 158.26,194.93C129.18,237.39 131.04,295.57 165.71,337.3C200.38,379.03 259.83,393.86 312,370.82C364.17,347.78 396.21,291.98 387.96,232.73A8 8 0 0 1 403.72,229.95Z"/>
+  <g xmlns:xlink="http://www.w3.org/1999/xlink">
+    <use xlink:href="#spark" fill="#4285F4"/>
+    <use xlink:href="#spark" fill="url(#green)"/>
+    <use xlink:href="#spark" fill="url(#gold)"/>
+    <use xlink:href="#spark" fill="url(#red)"/>
+  </g>
+</svg>

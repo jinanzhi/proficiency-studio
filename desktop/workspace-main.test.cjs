@@ -9,7 +9,7 @@ const {WorkspaceStore}=require('./workspace-store.cjs');
 const {estimateText}=require('./context-manager.cjs');
 
 // Real main-process IPC and SQLite, with UI, network and native Electron facilities isolated.
-async function harness(local,{startupError,streamSteps}={}){
+async function harness(local,{startupError,streamSteps,stemTurns,streamFactory,executeTool}={}){
   let streamIndex=0;
   const events=[],requests=[],attachmentCalls=[],logs=[],handlers=new Map();let store,window;
   class Database{
@@ -37,11 +37,17 @@ async function harness(local,{startupError,streamSteps}={}){
     }
   }
   const app=new EventEmitter();app.whenReady=()=>Promise.resolve();
-  const runtime={status:async()=>({online:!startupError}),start:async()=>{if(startupError)throw Error(startupError);},config:{context:4096,port:1234,model:'unit-model.gguf',visionEnabled:false},models:()=>[{name:'unit-model.gguf'}],ensureReady:async()=>{if(startupError)throw Error(startupError);},ensureReasoning:async()=>{},dispose(){}};
+  const runtime={config:{context:4096,port:1234,model:'unit-model.gguf',visionEnabled:false},models:()=>[{name:'unit-model.gguf'}],status:async()=>({online:true,owned:true}),ensureReady:async()=>{if(startupError)throw Error(startupError);},ensureReasoning:async()=>{},dispose(){}};
+  if(stemTurns){
+    runtime.config.context=16384;
+    runtime.resolveVisionProjector=()=>'fixture-mmproj.gguf';
+    runtime.prepareStemTurn=async image=>stemTurns.push(image);
+  }
   const electron={BrowserWindow:Window,ipcMain:{handle:(name,handler)=>handlers.set(name,handler)},app,
     screen:{getCursorScreenPoint:()=>({}),getDisplayNearestPoint:()=>({workAreaSize:{width:1200,height:900}})},safeStorage:{}};
   const fetchImpl=async(url,options)=>{
     const body=JSON.parse(options.body);requests.push({url,body});
+    if(body.stream&&streamFactory)return new Response(streamFactory());
     if(url.endsWith('/tokenize'))return Response.json({tokens:Array(estimateText(body.content)).fill(1)});
     if(url.endsWith('/apply-template'))return Response.json({prompt:body.messages.map(m=>m.role+': '+m.content).join('\n')});
     if(!body.stream)return Response.json({choices:[{message:{content:JSON.stringify({summary:'新增分段记忆',state:{'当前目标':['完成架构升级'],'关键文件与标识':['CACHE_KEY']}})}}]});
@@ -50,7 +56,9 @@ async function harness(local,{startupError,streamSteps}={}){
   const module={exports:{}};
   const context=vm.createContext({process,AbortController,AbortSignal,Buffer,fetch:fetchImpl,console:{info:(...args)=>logs.push(args)},setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){}});
   const customRequire=name=>{
+    if(stemTurns&&name==='node:fs')return {...fs,existsSync:file=>path.basename(file)==='fixture-mmproj.gguf'||fs.existsSync(file)};
     if(name==='electron')return electron;
+    if(executeTool&&name==='./tools.cjs')return {...require(name),executeTool};
     if(name==='better-sqlite3')return Database;
     if(name==='./workspace-store.cjs')return {WorkspaceStore:Store};
     if(name==='./attachments.cjs')return {Attachments};
@@ -70,8 +78,32 @@ async function harness(local,{startupError,streamSteps}={}){
     for(let i=0;i<500;i++){const done=events.slice(start).find(e=>e.type==='done');if(done){assert.equal(done.error,undefined);return done;}await new Promise(setImmediate);}
     throw Error('未完成请求');
   };
-  return {call,send,id,store,events,requests,logs,attachmentCalls};
+  return {call,send,id,store,events,requests,logs,attachmentCalls,providerId};
 }
+
+for(const local of [true,false])test(`one stop interrupts a stalled ${local?'local':'remote'} stream, preserves text and frees the slot`,async()=>{
+  let cancelled=0;
+  const h=await harness(local,{streamFactory:()=>new ReadableStream({
+    start(c){c.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"已输出部分"}}]}\n\n'));},
+    cancel(){cancelled++;return new Promise(()=>{});}
+  })});
+  try{
+    await h.call('chat.send',{sessionId:h.id,text:'test',providerId:h.providerId});
+    const received=type=>h.events.find(e=>e.type===type);
+    for(let n=0;n<200&&!received('delta');n++)await new Promise(setImmediate);
+    assert.equal(received('delta')?.content,'已输出部分');
+    assert.equal(await h.call('chat.stop',h.id),true);
+    for(let n=0;n<200&&!received('done');n++)await new Promise(setImmediate);
+    assert.equal(received('done')?.cancelled,true);
+    assert.equal(cancelled,1);
+    assert.equal((await h.call('snapshot')).active.length,0);
+    const msg=(await h.call('session.get',h.id)).messages.at(-1);
+    assert.equal(msg.status,'interrupted');
+    assert.equal(msg.content,'已输出部分');
+    assert.equal(h.requests.filter(r=>r.body.stream).length,1);
+    assert.equal(await h.call('chat.stop',h.id),false);
+  }finally{h.store.close();}
+});
 
 for(const local of [true,false])test(`${local?'本地':'外部 API'} IPC 生成链：分段落库、原文召回、调试信息和流式正文`,async()=>{
   const h=await harness(local);
@@ -88,6 +120,20 @@ for(const local of [true,false])test(`${local?'本地':'外部 API'} IPC 生成�
     assert.equal(h.requests.some(r=>r.url.endsWith('/tokenize')),local);
     assert.ok(h.attachmentCalls.filter(c=>c.text!=='请继续 CACHE_KEY').every(c=>c.images===false));
   }finally{h.store.close();}
+});
+
+test('STEM switches once per local message using only the current attachments',async()=>{
+  for(const local of [true,false]){
+    const stemTurns=[],h=await harness(local,{stemTurns});
+    try{
+      if(!local)await h.call('preferences.save',{providerContexts:{[h.store.snapshot().providers[0].id]:16384}});
+      h.store.db.prepare('INSERT INTO attachment VALUES(?,?,?,?,?,?,?)').run('image','photo.png','image/png',10,'unused','','');
+      await h.send('你好');
+      await h.send('查看图片',['image']);
+      await h.send('接着回答');
+      assert.deepEqual(stemTurns,local?[false,true,false]:[]);
+    }finally{h.store.close();}
+  }
 });
 
 test('外部 API 的当前图片进入请求，后续历史图片不重复发送',async()=>{
@@ -194,5 +240,55 @@ test('one model turn cannot consume an SD catalog that it just requested',async(
     await h.send('查阅目录与说明');
     const next=h.requests.filter(x=>x.body.stream)[1].body.messages;
     assert.match(next.find(x=>x.tool_call_id==='g1').content,/先单独查阅生图目录/);
+  }finally{h.store.close();}
+});
+
+function imageTool(id,name,args){
+  return {tool_calls:[{index:0,id,type:'function',function:{name,arguments:JSON.stringify(args)}}]};
+}
+test('SD overview and LoRA prerequisites with changed arguments resolve once the image exists',async()=>{
+  const image=(n)=>imageTool('i'+n,'sd_paint_png',{prompt:'landscape '+n}),
+    guide=n=>imageTool('g'+n,'get_tool_guide',{topic:'sd_paint',skills:n?[String(n)]:[]});
+  let attempt=0;
+  const h=await harness(false,{streamSteps:[image(1),guide(0),guide(1),image(2),guide(2),image(3),{content:'图片已生成。'}],
+    executeTool:async(name,args,opts)=>{
+      if(name==='get_tool_guide'){opts.readLoraGuides.add('topic:sd_paint');return {ok:true,topic:'sd_paint'};}
+      if(++attempt<3)return {ok:false,[attempt===1?'need_tool_guide':'need_lora_guide']:true,next_call:{arguments:{topic:'sd_paint'}}};
+      return {ok:true,path:__filename,markdown:'[image fixture]'};
+    }});
+  try{
+    const done=await h.send('画一张山水画');
+    assert.equal(attempt,3);
+    assert.equal(h.requests.filter(r=>r.body.stream).length,7);
+    assert.match(done.content,/图片已生成/);
+    assert.doesNotMatch(done.content,/更正|继续处理|任务未完成/);
+  }finally{h.store.close();}
+});
+test('an SD guide without a successful image still triggers a retry',async()=>{
+  let attempts=0;
+  const h=await harness(false,{streamSteps:[imageTool('x','sd_paint_png',{prompt:'a'}),{content:'已完成'},
+    imageTool('y','sd_paint_png',{prompt:'b'}),{content:'已生成'}],executeTool:async()=>{
+      if(++attempts===1)return {ok:false,need_tool_guide:true,next_call:{arguments:{topic:'sd_paint'}}};
+      return {ok:true,path:__filename,markdown:'[image fixture]'};
+    }});
+  try{
+    const done=await h.send('画山');
+    assert.equal(attempts,2);assert.match(done.content,/生图尚未执行/);
+  }finally{h.store.close();}
+});
+
+test('a corrected file creation clears its missing-range error and delivers one card',async t=>{
+  const dir=fs.mkdtempSync(path.join(require('os').tmpdir(),'delivery-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'hello.json');
+  fs.writeFileSync(file,'{}');
+  const edit=(id,extra)=>imageTool(id,'edit_file',{path:'hello.json',new_str:'{}',...extra});
+  const h=await harness(false,{streamSteps:[edit('a',{}),edit('b',{create_if_missing:true}),{content:'文件已就绪'}],
+    executeTool:async(name,args)=>require('./agent-scaffold.cjs').execEditFile(dir,JSON.parse(args),{workRoot:dir})});
+  try{
+    const done=await h.send('请创建 hello.json');
+    assert.match(done.content,/文件已就绪/);
+    assert.doesNotMatch(done.content,/更正|未完成/);
+    assert.equal(done.content.split('[tool-file:').length,2);
   }finally{h.store.close();}
 });

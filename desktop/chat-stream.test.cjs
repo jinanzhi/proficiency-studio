@@ -2,6 +2,14 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const {streamAnswer}=require('./chat-stream.cjs');
 const sse=deltas=>new Response(deltas.map(delta=>'data: '+JSON.stringify({choices:[{delta}]})).join('\r\n')+'\r\ndata: [DONE]');
+test('stop discards queued SSE events and does not attempt reasoning recovery',async()=>{
+  const controller=new AbortController();
+  let calls=0,updates=0;
+  const post=async()=>{calls++;return sse([{reasoning_content:'thinking'},{content:'late'}]);};
+  await assert.rejects(run(post,{signal:controller.signal,onDelta(){updates++;controller.abort();}}),{name:'AbortError'});
+  assert.equal(updates,1);
+  assert.equal(calls,1);
+});
 function run(post,extra={}){return streamAnswer({post,messages:[{role:'user',content:'23+19?'}],options:{max_tokens:2048,chat_template_kwargs:{enable_thinking:true}},local:true,onDelta:()=>{},...extra});}
 
 test('DONE ends generation even when the server keeps the connection open',async()=>{

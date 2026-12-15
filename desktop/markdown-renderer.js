@@ -240,8 +240,12 @@ function _markdownFull(text){
       return pushSvgCard(partial+'</svg>');
     });
   }
+  const shownFiles=new Set();
   const pushFileCard=(full,name)=>{
     const i=blocks.length,cleanPath=String(full||'').replace(/^file:\/\/\/*/i,'');
+    const fileKey=/^[a-z]:[\\/]/i.test(cleanPath)?cleanPath.replace(/\\/g,'/').toLowerCase():cleanPath;
+    if(shownFiles.has(fileKey))return '';
+    shownFiles.add(fileKey);
     const label=String(name||cleanPath.split(/[\\/]/).pop()||t('生成文件')).replace(/\\_/g,'_').trim();
     const audioMatch=(label.match(/\.(wav|mp3|ogg|m4a|flac)$/i)||cleanPath.trim().match(/\.(wav|mp3|ogg|m4a|flac)$/i));
     if(audioMatch){

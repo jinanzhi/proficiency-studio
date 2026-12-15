@@ -312,12 +312,27 @@ function checkSyntaxAfterEdit(resolved, content) {
 
 async function execEditFile(root, args, { workRoot, requestApproval, onStatus } = {}) {
   const baseRoot = resolveWorkRoot(root, workRoot);
-  const { resolved, inside } = resolveFileArgPath(baseRoot, args);
-  const exists = fs.existsSync(resolved);
+  let { resolved, inside } = resolveFileArgPath(baseRoot, args);
+  let exists = fs.existsSync(resolved);
   const oldStr = args.old_str !== undefined ? String(args.old_str) : '';
   const newStr = args.new_str !== undefined ? String(args.new_str) : '';
   const createIfMissing = !!args.create_if_missing;
 
+  const requested = resolved;
+  if (exists && inside && args.create_if_missing === true && args.path && !args.file_id &&
+      typeof args.new_str === 'string' && !oldStr && args.start_line == null && args.end_line == null) {
+    const { dir, name, ext } = path.parse(requested);
+    for (let i = 1; exists; i++) {
+      if (i > 999) throw Error('同名文件过多，请指定新文件名');
+      const stat = fs.lstatSync(resolved);
+      if (!stat.isFile()) throw Error('目标不是普通文件，请指定新文件名');
+      if (stat.size === Buffer.byteLength(newStr) && fs.readFileSync(resolved).equals(Buffer.from(newStr))) {
+        return { ok: true, path: resolved, created: false, reused: true, bytes: stat.size };
+      }
+      resolved = path.join(dir, name + ' (' + i + ')' + ext);
+      exists = fs.existsSync(resolved);
+    }
+  }
   if (!exists && !createIfMissing) throw Error('文件不存在：' + resolved + '（如需新建请设 create_if_missing: true）');
   let nextContent = '';
   let preview = '';
@@ -373,7 +388,7 @@ async function execEditFile(root, args, { workRoot, requestApproval, onStatus } 
   }
 
   fs.mkdirSync(path.dirname(resolved), { recursive: true });
-  fs.writeFileSync(resolved, nextContent, 'utf8');
+  fs.writeFileSync(resolved, nextContent, {encoding:'utf8',flag:exists?'w':'wx'});
   const syntaxWarning = checkSyntaxAfterEdit(resolved, nextContent);
   return { ok: true, path: resolved, created: !exists, bytes: Buffer.byteLength(nextContent, 'utf8'), ...(syntaxWarning ? { syntax_warning: syntaxWarning } : {}) };
 }

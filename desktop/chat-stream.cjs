@@ -20,14 +20,16 @@ function detectContentLoop(text){
   return Math.max(0,cut);
 }
 
-async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToolProgress}){
+async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToolProgress,signal}){
   let content='',reasoning='',toolCalls=[],lastToolTick=0;
   async function attempt(body){
+    signal?.throwIfAborted();
     toolCalls=[];
     const response=await post(body);
     if(!response.ok){const text=await response.text();let reason;try{const error=JSON.parse(text);reason=error.error?.message||error.message;}catch{}throw Error(reason||'请求失败：HTTP '+response.status);}
     const decoder=new TextDecoder();let buffer='',raw='',separate='',loopBroken=false,lastLoopCheck=0,finished=false;
     function publish(final=false){
+      if(signal?.aborted)return separate;
       if(loopBroken)return separate;
       let answer='',thought='',rest=raw,inside=false,seenOpenThink=false;
       const openTag='<think>',closeTag='</think>';
@@ -120,11 +122,19 @@ async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToo
       }
       raw+=delta.content||'';separate+=delta.reasoning_content||delta.reasoning||'';publish();
     }
+    let lastYield=Date.now();
     try{
       for await(const chunk of response.body){
+        signal?.throwIfAborted();
         buffer+=decoder.decode(chunk,{stream:true});
         let newline;
         while((newline=buffer.indexOf('\n'))>=0){
+          // Give the IPC stop handler a turn even during a burst of buffered SSE.
+          if(Date.now()-lastYield>=16){
+            await new Promise(resolve=>setImmediate(resolve));
+            lastYield=Date.now();
+          }
+          signal?.throwIfAborted();
           consume(buffer.slice(0,newline).replace(/\r$/,''));
           buffer=buffer.slice(newline+1);
           if(loopBroken||finished)break;
@@ -138,6 +148,7 @@ async function streamAnswer({post,messages,options,local,onDelta,onRecover,onToo
     }finally{reasoning+=publish(true);}
   }
   await attempt({messages,stream:true,...options});
+  signal?.throwIfAborted();
   toolCalls=toolCalls.filter(tc=>tc&&tc.function?.name);
   if(toolCalls.length>=2&&toolCalls.every(tc=>{const a=String(tc.function.arguments||'').trim();return !a||a==='{}'||a==='null';}))toolCalls=[];
   if(toolCalls.length)return {content,reasoning,toolCalls};

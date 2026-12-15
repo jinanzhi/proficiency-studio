@@ -27,7 +27,9 @@ Most local AI apps force a trade-off: either a thin chat wrapper that can't prod
 
 The [Vulkan engine patch and build guide](https://github.com/jinanzhi/igpu-moe-speculative-opt#vulkan-orthogonal-projection) adds `--cvec-mode project`. Build the patched engine, then place the **entire matching binary set** in `apps/llama/`. Reapply the patches and rebuild after upgrading llama.cpp. Stock engines can continue using additive mode.
 
-Place a compatible vector GGUF in `control_vectors/`. Under Models, select the base model, enable the vector, choose **Projection** and apply. The coefficient ranges from 0 (unchanged) to 1 (full projection). Additive strength supports signed values. The mode and strength are saved per model. If the server lacks the projection flag, select Add or disable the vector. No model weights, character cards or local settings are included. The patched backend has been tested on Windows with Intel Arc Vulkan. macOS remains community-verified.
+Open **Model management → Control vectors**. Import compatible GGUF vectors into `control_vectors/` or create a paired corpus from the bundled questions. Save the sliders and reload the model. Zero disables a direction. Projection needs the patched engine above. Vision starts off and can be enabled per model.
+
+For optional extraction, compile [forge.cpp](tools/vector-forge/forge.cpp) as C++17 with matching llama.cpp headers (`include` and `ggml/include`) and link llama, ggml and ggml-base. Install the executable as `apps/tools/vector-forge/vector-forge.exe` on Windows or `apps/tools/vector-forge/vector-forge` on macOS. Keep matching runtime libraries alongside it or on the library search path. No model weights, personal corpora or settings are included. macOS is community-tested.
 
 ## 5 Highlights Worth Trying First
 

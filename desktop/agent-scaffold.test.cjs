@@ -233,3 +233,16 @@ test('show_file is exposed as a readonly core tool and returns file card metadat
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('repeat creation reuses matching bytes and preserves conflicting originals',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'repeat-create-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const create=new_str=>execEditFile(root,{path:'hello.json',new_str,create_if_missing:true});
+  const a=await create('{"message":"你好"}');
+  assert.equal((await create('{"message":"你好"}')).reused,true);
+  const b=await create('{"message":"再见"}');
+  assert.equal(path.basename(b.path),'hello (1).json');
+  assert.equal((await create('{"message":"再见"}')).path,b.path);
+  assert.equal(fs.readFileSync(a.path,'utf8'),'{"message":"你好"}');
+  await assert.rejects(execEditFile(root,{path:'hello.json',new_str:'oops'}),/old_str/);
+});

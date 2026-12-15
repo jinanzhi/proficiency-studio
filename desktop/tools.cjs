@@ -167,7 +167,7 @@ function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
     defs.push({type:'function',function:{name:process.platform!=='win32'?'run_shell':builtinTools?.mode==='readonly'?'run_readonly_powershell':'run_powershell',description:process.platform!=='win32'?'Execute local shell commands; mutations require approval.':builtinTools?.mode==='readonly'?'执行只读 Windows PowerShell 查询（如 git status/log、Get-ChildItem），可传 cwd。':'执行 Windows PowerShell 命令（写删需确认）。',parameters:{type:'object',properties:{command:{type:'string'},cwd:{type:'string'},timeout_sec:{type:'integer'}},required:['command']}}});
     defs.push({type:'function',function:{name:'read_file',description:'分页读本地文件（≤400 行）。',parameters:{type:'object',properties:{path:{type:'string'},file_id:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'}}}}});
     defs.push({type:'function',function:{name:'show_file',description:'向用户展示已有本地文件（HTML/SVG 渲染预览，图片直显，文档生成文件卡片）。',parameters:{type:'object',properties:{path:{type:'string'},title:{type:'string'}},required:['path']}}});
-    defs.push({type:'function',function:{name:'edit_file',description:'修改或新建本地文件。',parameters:{type:'object',properties:{path:{type:'string'},file_id:{type:'string'},old_str:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'},new_str:{type:'string'},create_if_missing:{type:'boolean'}},required:['new_str']}}});
+    defs.push({type:'function',function:{name:'edit_file',description:'新建本地文件用 path、new_str、create_if_missing=true。工作区内同名同内容复用，内容不同自动编号。以返回的 path 为准，已展示就勿重复调用。修改已有文件必须提供 old_str 或行号。',parameters:{type:'object',properties:{path:{type:'string'},file_id:{type:'string'},old_str:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'},new_str:{type:'string'},create_if_missing:{type:'boolean'}},required:['new_str']}}});
     defs.push({type:'function',function:{name:'search_files',description:'列目录或搜索本地文本。',parameters:{type:'object',properties:{query:{type:'string'},path:{type:'string'},max_results:{type:'integer'}}}}});
     defs.push({type:'function',function:{name:'manage_files',description:'批量整理本地文件：查看体积统计(stat)、新建目录(mkdir)、移动/重命名(move)、复制(copy)、安全移入回收站(trash，可恢复)。',parameters:{type:'object',properties:{action:{type:'string',enum:['stat','mkdir','move','copy','trash']},path:{type:'string'},dest:{type:'string'},items:{type:'array',items:{type:'object',properties:{path:{type:'string'},dest:{type:'string'}},required:['path']}},overwrite:{type:'boolean'}},required:['action']}}});
   }
@@ -378,6 +378,10 @@ function toolSystemPrompt(builtinTools,root='',workRoot='',opts={}){
     }else{
       lines.push('页面与图形：直接输出单文件 ```html / ```svg / ```mermaid。');
     }
+  }
+  if(hasPy||isToolEnabled(builtinTools,'local_agent')){
+    lines.push('文件交付：当前使用用户电脑的本地文件系统。实际写入文件，使用工具返回的真实路径，勿编造 sandbox:/mnt/data/ 下载链接。新建文件或 Python 返回的文件会自动展示卡片，无需重复贴链接或全文。'+
+      (isToolEnabled(builtinTools,'local_agent')?'仅需展示已有文件时，调用 show_file 一次。':''));
   }
   if(isToolEnabled(builtinTools,'local_agent')&&workRoot)lines.push(`项目目录：${workRoot}。`);
   if(process.platform==='win32'&&isToolEnabled(builtinTools,'desktop_automation'))lines.push('桌面操作顺序：文件整理用 `manage_files`/`run_powershell` → 网页后台用 `browser_control`（长文传 `file_path`）→ 纯桌面软件用 `desktop_gui`。');
@@ -1728,7 +1732,7 @@ async function searchSessionAttachment(args,{attachments,sessionAttachmentIds,ro
   return {results};
 }
 async function inspectSessionAttachmentImage(args,{attachments,sessionAttachmentIds,root,visionActive,signal}){
-  if(!visionActive)throw Error('当前未开启「视觉」开关或模型未配置视觉投影（mmproj），无法查看文档内嵌插图；请提醒用户开启输入框下方的「视觉」开关后重试。');
+  if(!visionActive)throw Error('当前模型仅支持文本，无法查看文档内嵌插图。请选择标有视觉能力的模型。');
   const rows=resolveSessionRows(attachments,sessionAttachmentIds);
   const row=rows.find(r=>r.id===args.attachment_id)||rows.find(r=>/\.docx$/i.test(r.name||r.file||''));
   if(!row)throw Error('未找到当前会话内的指定附件');

@@ -679,3 +679,17 @@ test('resolveRoundToolChoice always returns auto without heuristic keyword regex
   assert.equal(resolveRoundToolChoice({round:0,local:true,thinkingEnabled:false,webSearchForced:true,text:'你好呀',toolDefs}),'auto');
   assert.equal(resolveRoundToolChoice({round:0,local:true,thinkingEnabled:false,webSearchForced:true,text:'今天东京天气怎么样',toolDefs}),'auto');
 });
+
+test('local delivery explains automatic cards and shows one JSON card per file per reply',()=>{
+  const prompt=toolSystemPrompt({local_agent:true,run_python:false});
+  assert.match(prompt,/本地文件系统/);
+  assert.match(prompt,/show_file/);
+  const c={t:x=>x,esc:x=>x,icon:()=>''};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'markdown-renderer.js'),'utf8'),c);
+  const tag='[tool-file:C%3A%5Chello.json|hello.json]';
+  for(const body of [tag,tag+'\n\n'+tag,tag+' [open](local-file://C%3A%2Fhello.json)']){
+    const html=c._markdownFull(body);
+    assert.equal(html.match(/tool-file-card/g)?.length,1);
+    assert.ok(html.includes('data-open-file')&&html.includes('data-save-file'));
+  }
+});

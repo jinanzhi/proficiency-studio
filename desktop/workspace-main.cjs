@@ -19,6 +19,9 @@ function parseToolCommand(args){try{return (typeof args==="string"?JSON.parse(ar
 
 function setupWorkspace(root,runtime){
   let window,store,attachments,roleplay,mobileServer=null,quitting=false,localPreparation,refining=false,imageOwner=null;const pending=new Map(),localJobs=new Map(),pendingApprovals=new Map(),sessionAutoApprove=new Map();
+  const workshop=require('./vector-workshop.cjs'),forge=new workshop.Forge(runtime);
+  require('./vector-checkpoint.cjs').cleanup(runtime);
+  forge.onFinish=()=>localJobs.delete('vector-forge');
   function endpoint(providerId,model){if(providerId==='local')return {base:`http://127.0.0.1:${runtime.config.port}/v1`,key:'',model:model||'local-qwen3'};const p=store.provider(providerId);return {...p,model:model||p.model};}
   function emit(data){if(window&&!window.isDestroyed())window.webContents.send('proficiency:stream',data);}
   function lastGeneratedImage(session){
@@ -46,12 +49,16 @@ function setupWorkspace(root,runtime){
     for(const key of attachmentIds)if(!store.attachment(key))throw Error('附件不存在');
     const providerId=value.providerId||'local';
     const refineRequest=/(?:高清精修|精修|超分|高清重绘|放大|refine|upscale)/i.test(text);
-    const hasImages=attachmentIds.some(key=>store.attachment(key).mime.startsWith('image/'))&&!refineRequest;
+    const imageAttached=attachmentIds.some(key=>store.attachment(key).mime.startsWith('image/'));
+    const hasImages=imageAttached&&!refineRequest;
     const requestedLocal=providerId==='local'&&value.model&&value.model!=='local-qwen3'?value.model:runtime.config.model;
     if(providerId==='local'&&!runtime.models().some(m=>m.name===requestedLocal))throw Error('所选本地模型不在模型库中');
-    const visionProjector=runtime.resolveVisionProjector?.(requestedLocal)||'';
-    if(hasImages&&providerId==='local'&&!visionProjector)throw Error('该本地视觉模型尚未配置配套投影文件；图片附件已保留。');
-    if(hasImages&&providerId==='local'&&!runtime.config.visionEnabled)throw Error('当前未开启「视觉外挂」（已省约 0.9 GB 内存）；请先在模型管理或输入框下方开启视觉外挂，或移除图片。');
+    const visionProjector=runtime.enabledVisionProjector?runtime.enabledVisionProjector(requestedLocal):runtime.resolveVisionProjector?.(requestedLocal)||'';
+    if(hasImages&&providerId==='local'&&!visionProjector){
+      if(runtime.config.visionByModel?.[requestedLocal]===false||runtime.resolveVisionProjector?.(requestedLocal))
+        throw Error(store.getPreferences().language==='en'?'Vision is off. Enable it in Model settings. Images retained.':'视觉已关闭，请在模型管理中开启视觉识别并保存。图片附件已保留。');
+      throw Error('当前模型没有匹配的视觉投影，图片附件已保留。');
+    }
     if(providerId==='local'&&visionProjector&&!fs.existsSync(path.join(root,'models',visionProjector)))throw Error('该模型的视觉投影文件尚未下载完成；图片附件已保留。');
     if(providerId==='local'&&(localJobs.size>0||imageOwner!==null))throw Error('本地推理引擎当前为单路槽位，另一会话正在生成中，请等待完成或先停止后再发。');
     const release=()=>{pending.delete(id);localJobs.delete(id);};
@@ -102,10 +109,7 @@ function setupWorkspace(root,runtime){
           const preparation=localPreparation||(localPreparation=(async()=>{
             if(requestedLocal!==runtime.config.model){
               const status=await runtime.status();if(status.online&&!status.owned)throw Error('请先停止外部本地服务，再切换本地模型');
-              await runtime.stop();runtime.save({model:requestedLocal,mmproj:visionProjector});await runtime.start();
-            }else if(hasImages&&runtime.config.visionEnabled&&runtime.config.mmproj!==visionProjector){
-              if(localJobs.size>1)throw Error('其他本地会话正在生成，暂时无法切换视觉投影');
-              await runtime.stop();runtime.save({mmproj:visionProjector});await runtime.start();
+              await runtime.stop();runtime.save({model:requestedLocal});await runtime.start();
             }else{
               const status=await runtime.status();
               if(!status.online&&!status.owned){await runtime.start();}
@@ -113,12 +117,13 @@ function setupWorkspace(root,runtime){
           })());
           try{await preparation;}finally{if(localPreparation===preparation)localPreparation=null;}
           await runtime.ensureReady(controller.signal);
+          await runtime.prepareStemTurn?.(imageAttached,controller.signal);
         }
         const post=body=>chatRequest(apiFetch,connection.base.replace(/\/$/,'')+'/chat/completions',{method:'POST',headers:{'content-type':'application/json',...(connection.key?{authorization:'Bearer '+connection.key}:{})},body:JSON.stringify({model:connection.model,...(providerId==='local'?{cache_prompt:true}:{}),...body}),signal:controller.signal},{timeoutMs:providerId==='local'?300000:120000});
         let digesting=false;
         const complete=async(messages,max_tokens)=>{if(!digesting)emit({sessionId:id,type:'compacting'});const r=await post({messages,max_tokens,stream:false,...(providerId==='local'?localNoThinkPayload(requestedLocal):{})});if(!r.ok)throw Error('上下文压缩失败：HTTP '+r.status+'，原始消息已保留');const data=await r.json();return data.choices?.[0]?.message?.content||'';};
-        const visionEnabled=providerId!=='local'||!!(runtime.config.visionEnabled&&visionProjector);
-        if(providerId==='local'&&runtime.config.visionEnabled&&!visionProjector)emit({sessionId:id,type:'notice',label:'当前模型无匹配视觉投影，已按纯文本运行'});
+        const visionEnabled=providerId!=='local'||!!(visionProjector&&(!runtime.child||runtime.activeProjector));
+        if(hasImages&&!visionEnabled)throw Error('当前服务仅支持文本，新增视觉投影将在下次启动模型时生效。');
         const limit=providerId==='local'?Number(runtime.config.context):Number(config.providerContexts?.[providerId]||8192);
         const maxTokens=Number(config.maxTokens||2048);
         const inputBudget=Math.max(512,limit-Math.min(maxTokens,Math.floor(limit*.4))-128);
@@ -158,7 +163,7 @@ function setupWorkspace(root,runtime){
         emit({sessionId:id,type:'context',tokens:context.tokens,limit:context.limit,compressed:context.compressed,debug:context.debug});
         let loopMessages=context.messages.map(m=>({...m})),finalContent="",finalReasoning="";
         const producedFiles=[],producedImages=[],producedSvgs=[],producedHtmls=[],calledTools=new Set(),readLoraGuides=new Set(),guideCallIds=new Set(),roundContents=[];
-        let lastErrorSig='',sameErrorCount=0,pendingImageGuide=false,imageGuideRetries=0;
+        let lastErrorSig='',sameErrorCount=0,pendingImageGuide=0,imageGuideRetries=0;
         const pendingToolGuides=new Map(),failedTools=new Map();let guideRetries=0;
         const requestApproval=async({tool,title,risk,detail})=>{
           const allowedSet=sessionAutoApprove.get(id);
@@ -197,7 +202,7 @@ function setupWorkspace(root,runtime){
           const roundOptions=isFinalRound?(()=>{const o={...baseOptions};delete o.tools;delete o.tool_choice;return o;})():baseOptions;
           const roundMsgs=isFinalRound?[...loopMessages,{role:"user",content:"请基于已有工具结果直接给出完整回答。"}]:loopMessages;
           try{
-            step=await streamAnswer({post,messages:roundMsgs,options:roundOptions,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
+            step=await streamAnswer({signal:controller.signal,post,messages:roundMsgs,options:roundOptions,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
           }catch(stepErr){
             if(!controller.signal.aborted&&content&&content!==prefixContent){
               const partial=prefixContent&&content.startsWith(prefixContent)?content.slice(prefixContent.length).trim():content;
@@ -216,7 +221,7 @@ function setupWorkspace(root,runtime){
                 {role:"user",content:`请基于以下工具结果直接回答：\n\n${toolDigest}`}
               ];
               const plainOpts={...baseOptions};delete plainOpts.tools;delete plainOpts.tool_choice;
-              step=await streamAnswer({post,messages:fallbackMsgs,options:plainOpts,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
+              step=await streamAnswer({signal:controller.signal,post,messages:fallbackMsgs,options:plainOpts,local:providerId==="local",onDelta:delta=>{content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();emit({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>emit({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>emit({sessionId:id,type:"tool-status",label:`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`})});
             }else{
               throw stepErr;
             }
@@ -292,6 +297,8 @@ function setupWorkspace(root,runtime){
           task.rounds=(task.rounds||0)+1;
           // A guide returned by another call in this batch has not reached the model yet.
           const seenAtGeneration=new Set(readLoraGuides);
+          // Only a later round can answer a guide request. Keep parallel image jobs distinct.
+          let imageRetriesLeft=pendingImageGuide;
           for(const tc of step.toolCalls){
             const stagedGuides=new Set(seenAtGeneration);
             controller.signal.throwIfAborted();
@@ -345,7 +352,7 @@ function setupWorkspace(root,runtime){
               delete task.current;
               store.taskProgress(id,task);
               const _allFiles=[...(Array.isArray(result?.files)?result.files:[])];
-              if(name==='edit_file'&&result?.ok!==false&&result?.path&&fs.existsSync(result.path)&&/\.(html?|svg|png|jpe?g|webp|gif|pdf|docx|pptx|xlsx|csv|wav|mp3|ogg|m4a|flac|mid|midi|glb|stl|3mf|obj|step)$/i.test(result.path)){
+              if(name==='edit_file'&&result?.ok!==false&&result?.path&&fs.statSync(result.path,{throwIfNoEntry:false})?.isFile()&&(result.created||result.reused||/\.(json|html?|svg|png|jpe?g|webp|gif|pdf|docx|pptx|xlsx|csv|wav|mp3|ogg|m4a|flac|mid|midi|glb|stl|3mf|obj|step)$/i.test(result.path))){
                 const _bn=path.basename(result.path);
                 if(!_allFiles.some(x=>x?.path===result.path))_allFiles.push({name:_bn,path:result.path,tag:`[tool-file:${encodeURIComponent(result.path)}|${_bn}]`});
               }
@@ -407,13 +414,15 @@ function setupWorkspace(root,runtime){
               pendingVisionKind=result._visionKind||'svg_critique';
               const cleanRes={...result};delete cleanRes._visionPreviewDataUrl;delete cleanRes._visionKind;result=cleanRes;
             }
-            if(canonicalToolName(tc.function.name)==='generate_image'){
-              if(result?.need_lora_guide||result?.need_tool_guide)pendingImageGuide=true;
-              else pendingImageGuide=false;
-            }
             const outcome=toolOutcome(result),canonicalName=canonicalToolName(tc.function.name);
             const op=canonicalName+'\n'+tc.function.arguments;
-            if(outcome==='guide'&&canonicalName!=='get_tool_guide'){
+            if(canonicalName==='generate_image'){
+              // Reading the overview and then LoRA details can change every argument.
+              // Track this chain once, outside the argument-keyed generic guide map.
+              if(imageRetriesLeft>0){imageRetriesLeft--;pendingImageGuide--;}
+              if(outcome==='guide')pendingImageGuide++;
+              if(outcome==='success')imageGuideRetries=0;
+            }else if(outcome==='guide'&&canonicalName!=='get_tool_guide'){
               const topic=result.next_call?.arguments?.topic;
               pendingToolGuides.set(op,{name:canonicalName,topic});
             }else if(canonicalName!=='get_tool_guide'){
@@ -423,7 +432,17 @@ function setupWorkspace(root,runtime){
                 (canonicalName!=='run_python'||require('./lib/tool-workflow.cjs').requiredGuides(canonicalName,JSON.parse(tc.function.arguments||'{}')).includes(item.topic)));
               pendingToolGuides.delete(pendingToolGuides.has(op)?op:match?.[0]);
             }
-            if(outcome==='failed'||outcome==='denied')failedTools.set(op,String(result?.error||result?.stderr||(outcome==='denied'?'用户已拒绝':'退出码 '+result?.exitCode)).slice(0,300));
+            // A corrected edit can use different arguments for the same target.
+            let missingRangeKey;
+            if(canonicalName==='edit_file'){
+              try{
+                const a=JSON.parse(tc.function.arguments);
+                if(a.path&&!a.file_id)missingRangeKey='edit_file\nmissing-range:'+path.normalize(a.path);
+              }catch{}
+              if(outcome==='success'&&missingRangeKey)failedTools.delete(missingRangeKey);
+            }
+            const failureKey=missingRangeKey&&String(result?.error).includes('修改已有文件时必须提供精确')?missingRangeKey:op;
+            if(outcome==='failed'||outcome==='denied')failedTools.set(failureKey,String(result?.error||result?.stderr||(outcome==='denied'?'用户已拒绝':'退出码 '+result?.exitCode)).slice(0,300));
             else if(outcome==='success')failedTools.delete(op);
             pruneStaleToolMessages(loopMessages,canonicalToolName(tc.function.name),result);
             const compactResult=compactToolResult(tc.function.name,result,canonicalToolName);
@@ -476,7 +495,7 @@ function setupWorkspace(root,runtime){
           return '';
         });
         for(const f of producedFiles){
-          if(!finalContent.includes(f.tag)&&!finalContent.includes(f.path))finalContent+=`\n\n${f.tag}`;
+          if(!finalContent.includes(f.tag))finalContent+=`\n\n${f.tag}`;
         }
         for(const img of producedImages){
           const enc=encodeURIComponent(img.path);
@@ -576,14 +595,91 @@ function setupWorkspace(root,runtime){
       else if(action==='provider.save'){data=store.providerSave(value);if(value.supportsReasoning!==undefined)store.preferences({reasoningProviders:{...(store.getPreferences().reasoningProviders||{}),[data]:!!value.supportsReasoning}});}
       else if(action==='provider.delete')data=store.providerDelete(value);
       else if(action==='provider.models'){const p=value.id?{...endpoint(value.id),...value,key:value.key||endpoint(value.id).key}:value;if(!p.base)throw Error('请输入服务地址');const r=await apiFetch(p.base.replace(/\/$/,'')+'/models',{headers:p.key?{authorization:'Bearer '+p.key}:{},signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('读取模型失败：HTTP '+r.status);data=(await r.json()).data?.map(m=>m.id)||[];}
+      else if(action==='vectors.single')workshop.saveSingle(runtime,value);
+      else if(action==='vectors.folder'){
+        const p=workshop.profile(runtime,value.model);
+        fs.mkdirSync(p.dir,{recursive:true});
+        const err=await shell.openPath(p.dir);
+        if(err)throw Error(err);
+      }
+      else if(action==='vectors.list')data=workshop.list(runtime,value.model);
+      else if(action==='vectors.rename')workshop.rename(runtime,value);
+      else if(action==='vectors.snapshot')data=forge.snapshot(value.id);
+      else if(action==='vectors.batchInfo')data=forge.batchInfo(value.name);
+      else if(action==='vectors.presetCount')data=workshop.presets().length;
+      else if(action==='vectors.batches')data=forge.batches();
+      else if(action==='vectors.corpusFolder'){
+        const err=await shell.openPath(forge.corpusFolder());
+        if(err)throw Error(err);
+      }
+      else if(action==='vectors.renameStyle'){
+        if(localJobs.size||imageOwner!==null||refining||runtime.starting)throw Error('请先结束本地任务 / Local engine busy');
+        workshop.renameStyle(runtime,value);
+      }
+      else if(action==='vectors.deleteStyle'){
+        if(localJobs.size||imageOwner!==null||refining||runtime.starting)throw Error('请先结束本地任务 / Local engine busy');
+        const en=store.getPreferences().language==='en';
+        localJobs.set('apply',true);
+        try{
+          data=await workshop.deleteStyle(runtime,value,(library,loaded)=>dialog.showMessageBoxSync(window,{
+            type:'warning',defaultId:0,cancelId:0,
+            buttons:en?['Cancel','Move to Trash']:['取消','移入回收站'],
+            message:en?'Delete vector “'+value.name+'”?':'删除向量「'+value.name+'」？',
+            detail:library+'\n'+(en?'All quantizations sharing this library will lose this slider. Your corpus and paused jobs are kept.':
+              '共用此向量库的所有量化版本都会移除该滑块。语料和已保存的炼制进度会保留。')+
+              (loaded?(en?' Reload to clear the active vector.':' 当前已挂载，重新挂载后停止生效。'):'')
+          })===1,file=>shell.trashItem(file));
+        }finally{localJobs.delete('apply');}
+      }
+      else if(action==='vectors.deleteBatch'){
+        const file=forge.batchFile(value.name),en=store.getPreferences().language==='en';
+        const choice=dialog.showMessageBoxSync(window,{
+          type:'warning',defaultId:0,cancelId:0,
+          buttons:en?['Cancel','Move to Trash']:['取消','移入回收站'],
+          message:en?'Delete corpus “'+value.name+'”?':'删除语料「'+value.name+'」？',
+          detail:en?'Saved vectors and paused jobs will be kept.':'已炼制的向量和已保存的任务进度会保留。'
+        });
+        if(choice===1){await shell.trashItem(file);data=true;}else data=false;
+      }
+      else if(action==='vectors.pending')data=forge.pending();
+      else if(action==='vectors.discard')forge.discard(value.id);
+      else if(action==='vectors.status')data=forge.status();
+      else if(action==='vectors.cancel')forge.cancel();
+      else if(action==='vectors.remount'){
+        if(localJobs.size||imageOwner!==null||refining)throw Error('请先结束本地任务 / Local engine busy');
+        localJobs.set('apply',true);
+        try{await runtime.remountVectors(value.model);}
+        finally{localJobs.delete('apply');}
+      }
+      else if(action==='vectors.save')workshop.save(runtime,value);
+      else if(action==='vectors.import'){
+        const p=workshop.profile(runtime,value.model);
+        const pick=await dialog.showOpenDialog(window,{filters:[{name:'GGUF',extensions:['gguf']}],properties:['openFile']});
+        if(!pick.canceled){workshop.publish(p,value.name,pick.filePaths[0]);data=true;}
+      }
+      else if(action==='vectors.start'){
+        if(localJobs.size||imageOwner!==null||refining)throw Error('请先结束本地任务 / Local engine busy');
+        localJobs.set('vector-forge',true);
+        try{
+          if(runtime.starting)await runtime.starting;
+          const health=await runtime.health();
+          if(health.online&&!health.owned)throw Error('端口由外部服务占用 / External inference service on this port');
+          data=value.auto?forge.auto(value):forge.start(value);
+        }catch(e){localJobs.delete('vector-forge');throw e;}
+      }
       else if(action==='runtime.status')data=await runtime.status();
       else if(action==='runtime.kvSettings')data=runtime.saveKvSettings(value);
       else if(action==='runtime.apply'){if(localJobs.size||imageOwner!==null||refining)throw Error('请先停止正在生成的回复');
         localJobs.set('apply',true);
         try{runtime.save(value);await runtime.stop();data=await runtime.start();}
         finally{localJobs.delete('apply');}}
+      else if(action==='runtime.wake'){
+        if(localJobs.size||imageOwner!==null||refining||!runtime.child)throw Error('服务当前不可唤醒');
+        localJobs.set('wake',true);
+        try{await runtime.ensureReady();}finally{localJobs.delete('wake');}
+      }
       else if(action==='runtime.start'){if(localJobs.size||imageOwner!==null||refining)throw Error('请先停止正在生成的回复');await runtime.start();}
-      else if(action==='runtime.stop'){if(imageOwner!==null||refining||(localJobs.has('handoff')||localJobs.has('apply')))throw Error('本地引擎占用中，请先结束当前任务');if(localJobs.size){if(value?.force||!(await runtime.status()).online){for(const [k,ctrl] of pending){if(!localJobs.has(k))continue;try{ctrl.abort();}catch{}sessionAutoApprove.delete(k);}}else throw Error('请先停止正在生成的回复');}data=await runtime.stop();}
+      else if(action==='runtime.stop'){if(localJobs.has('vector-forge'))throw Error('请先暂停炼制任务 / Pause the vector job first');if(imageOwner!==null||refining||(localJobs.has('handoff')||localJobs.has('apply')))throw Error('本地引擎占用中，请先结束当前任务');if(localJobs.size){if(value?.force||!(await runtime.status()).online){for(const [k,ctrl] of pending){if(!localJobs.has(k))continue;try{ctrl.abort();}catch{}sessionAutoApprove.delete(k);}}else throw Error('请先停止正在生成的回复');}data=await runtime.stop();}
       else if(action==='runtime.importLora'){
         const result=await dialog.showOpenDialog(window,{title:store.getPreferences().language==='en'?'Import LoRA Adapter':'导入 LoRA 适配器',filters:[{name:'GGUF LoRA',extensions:['gguf']}],properties:['openFile','multiSelections']});
         if(!result.canceled){fs.mkdirSync(path.join(root,'loras'),{recursive:true});for(const file of result.filePaths){const target=path.join(root,'loras',path.basename(file));if(path.resolve(file)===target)continue;if(fs.existsSync(target))throw Error('同名 LoRA 已存在');const handle=fs.openSync(file,'r');const magic=Buffer.alloc(4);fs.readSync(handle,magic,0,4,0);fs.closeSync(handle);if(magic.toString()!=='GGUF')throw Error('文件不是有效的 GGUF 文件');await fs.promises.copyFile(file,target);}}
@@ -608,7 +704,7 @@ function setupWorkspace(root,runtime){
         if(!response.ok)throw Error('连接失败：HTTP '+response.status);data=(await response.json()).choices?.[0]?.message?.content||'连接成功';
       }
       else if(action==='chat.send')data=await generate(value);
-      else if(action==='chat.stop'){pending.get(value)?.abort();sessionAutoApprove.delete(value);for(const [aid,item] of pendingApprovals){if(item.sessionId===value){pendingApprovals.delete(aid);try{item.resolve('deny');}catch{}}}}
+      else if(action==='chat.stop'){const ctrl=pending.get(value);data=!!ctrl;ctrl?.abort();sessionAutoApprove.delete(value);for(const [aid,item] of pendingApprovals){if(item.sessionId===value){pendingApprovals.delete(aid);try{item.resolve('deny');}catch{}}}}
       else if(action==='attachment.import')data=await attachments.import(value);
       else if(action==='session.handoff'){
         const s=store.session(value);
@@ -630,6 +726,7 @@ function setupWorkspace(root,runtime){
             await runtime.start();await runtime.ensureReady();
           }
         }
+        if(providerId==='local')await runtime.prepareStemTurn?.(false);
         const recentText=doneMsgs.slice(-18).map(m=>{
           const body=String(m.content||'').replace(/<think>[\s\S]*?<\/think>/gi,'').trim().slice(0,900);
           return `${m.role==='user'?'用户':'助手'}：${body}`;
@@ -711,7 +808,7 @@ function setupWorkspace(root,runtime){
     }
     let cleanedUp=false;
     const shutdown=()=>{
-      if(cleanedUp)return;cleanedUp=true;
+      if(cleanedUp)return;cleanedUp=true;forge.cancel();
       for(const controller of pending.values()){try{controller.abort();}catch{}}
       pending.clear();
       for(const [aid,item] of pendingApprovals){pendingApprovals.delete(aid);try{item.resolve('deny');}catch{}}
@@ -720,13 +817,33 @@ function setupWorkspace(root,runtime){
       try{runtime.dispose();}catch{}
     };
     const saved=store.getPreferences().windowSize||{width:1085,height:698};const area=screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workAreaSize;
-    const prefInit=store.getPreferences()||{};const initLight=prefInit.themeMode==='light'||prefInit.themePreset==='claude-cream'||prefInit.themePreset==='claude-warm'||prefInit.themePreset==='atelier-paper';window=new BrowserWindow({title:prefInit.language==='en'?'Proficiency Studio':'熟练度系统',width:Math.max(760,Math.min(Number(saved.width)||1085,area.width-24)),height:Math.max(540,Math.min(Number(saved.height)||698,area.height-24)),minWidth:760,minHeight:540,backgroundColor:initLight?'#faf9f5':'#141413',autoHideMenuBar:true,titleBarStyle:process.platform==='darwin'?'default':'hidden',icon:path.join(__dirname,'proficiency.ico'),webPreferences:{preload:path.join(__dirname,'workspace-preload.cjs'),contextIsolation:true,nodeIntegration:false}});
+    const prefInit=store.getPreferences()||{};const initLight=prefInit.themeMode==='light'||prefInit.themePreset==='claude-cream'||prefInit.themePreset==='claude-warm'||prefInit.themePreset==='atelier-paper';window=new BrowserWindow({title:prefInit.language==='en'?'Proficiency Studio':'熟练度系统',width:Math.max(760,Math.min(Number(saved.width)||1085,area.width-24)),height:Math.max(540,Math.min(Number(saved.height)||698,area.height-24)),minWidth:760,minHeight:540,backgroundColor:initLight?'#faf9f5':'#141413',autoHideMenuBar:true,titleBarStyle:process.platform==='darwin'?'default':'hidden',icon:path.join(__dirname,'icon.png'),webPreferences:{preload:path.join(__dirname,'workspace-preload.cjs'),contextIsolation:true,nodeIntegration:false}});
     let resizeTimer;const saveSize=()=>{if(!quitting&&!window.isDestroyed()&&!window.isMaximized()&&!window.isMinimized()){try{const {width,height}=window.getNormalBounds();store.preferences({windowSize:{width,height}});}catch{}}};
     window.on('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(saveSize,200);});
-    window.on('close',()=>{clearTimeout(resizeTimer);saveSize();});
+    let pausing=false;
+    function pauseBeforeExit(event){
+      if(pausing){event.preventDefault();return true;}
+      if(!forge.controller)return false;
+      event.preventDefault();
+      const en=store.getPreferences().language==='en';
+      const choice=dialog.showMessageBoxSync(window,{
+        type:'question',defaultId:0,cancelId:1,
+        buttons:en?['Save progress and exit','Keep running']:['保存进度并退出','继续运行'],
+        message:en?'Pause the vector workshop?':'暂停向量工坊任务？',
+        detail:en?'Completed pairs are saved. Resume from Control vectors next time. An unfinished extraction pass will restart.':
+          '已完成的配对会保留。下次进入控制向量页可继续，未完成的提取轮次需要重跑。'
+      });
+      if(choice===0){
+        pausing=true;
+        forge.cancel();
+        forge.finished.finally(()=>{pausing=false;app.quit();});
+      }
+      return true;
+    }
+    window.on('close',event=>{if(!pauseBeforeExit(event)){clearTimeout(resizeTimer);saveSize();}});
     window.loadFile(path.join(__dirname,'workspace.html'));
     window.once('closed',()=>{shutdown();if(!quitting)app.quit();});
-    app.once('before-quit',()=>{quitting=true;shutdown();});
+    app.on('before-quit',event=>{if(!pauseBeforeExit(event)){quitting=true;shutdown();}});
     app.once('will-quit',()=>{shutdown();try{store?.close();}catch{}});
   });
   app.on('second-instance',()=>{if(window&&!window.isDestroyed()){if(window.isMinimized())window.restore();window.show();window.focus();}});

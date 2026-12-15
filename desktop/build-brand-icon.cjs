@@ -1,36 +1,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const root = path.resolve(__dirname, '..');
+
 const sharp = require('sharp');
 
-const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" fill="none">
-  <defs>
-    <linearGradient id="bg" x1="56" y1="24" x2="456" y2="488" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#20252f"/>
-      <stop offset="0.55" stop-color="#14181f"/>
-      <stop offset="1" stop-color="#0c0e13"/>
-    </linearGradient>
-    <radialGradient id="sparkGlow" cx="0" cy="0" r="1" gradientUnits="userSpaceOnUse" gradientTransform="translate(349.3 162.7) scale(92)">
-      <stop stop-color="#ff8c61" stop-opacity="0.42"/>
-      <stop offset="0.55" stop-color="#e85d38" stop-opacity="0.14"/>
-      <stop offset="1" stop-color="#e85d38" stop-opacity="0"/>
-    </radialGradient>
-    <linearGradient id="ringGrad" x1="124" y1="124" x2="388" y2="388" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#faf8f3"/>
-      <stop offset="1" stop-color="#dcd6ca"/>
-    </linearGradient>
-    <linearGradient id="sparkGrad" x1="316" y1="122" x2="384" y2="204" gradientUnits="userSpaceOnUse">
-      <stop stop-color="#ffb088"/>
-      <stop offset="0.5" stop-color="#ff7d52"/>
-      <stop offset="1" stop-color="#d94e2a"/>
-    </linearGradient>
-  </defs>
-  <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#bg)"/>
-  <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#sparkGlow)"/>
-  <rect x="23" y="23" width="466" height="466" rx="113" stroke="#ffffff" stroke-opacity="0.13" stroke-width="5"/>
-  <path d="M 385.6 230.8 A 132 132 0 1 1 281.2 126.4" stroke="url(#ringGrad)" stroke-width="40" stroke-linecap="round"/>
-  <path d="M 349.3 114.7 Q 353.8 158.2 397.3 162.7 Q 353.8 167.2 349.3 210.7 Q 344.8 167.2 301.3 162.7 Q 344.8 158.2 349.3 114.7 Z" fill="url(#sparkGrad)"/>
-</svg>`;
+const svg = fs.readFileSync(path.join(__dirname,'proficiency.svg'));
 
 const squircleMask = Buffer.from(
   `<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect x="20" y="20" width="472" height="472" rx="116" fill="#fff"/></svg>`
@@ -69,12 +42,12 @@ async function loadMasterPng() {
         .toBuffer();
     }
   }
-  return sharp(Buffer.from(svg), { density: 300 }).resize(512, 512).png().toBuffer();
+  return sharp(svg, { density: 300 }).resize(512, 512).png().toBuffer();
 }
 
 (async () => {
   const master = await loadMasterPng();
-  const sizes = [16, 24, 32, 48, 64, 128, 256];
+  const sizes = [16, 20, 24, 32, 40, 48, 64, 96, 128, 256];
   const entries = [];
   for (const size of sizes) {
     const png = await sharp(master).resize(size, size).png().toBuffer();

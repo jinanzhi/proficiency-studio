@@ -12,7 +12,7 @@ function saveDraft(){if(current){drafts[current.id]=$('#prompt').value;localStor
 async function refresh(){state=await api('snapshot');renderSidebar();renderModels();}
 function shortModelLabel(raw){const s=String(raw||'').replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'').replace(/-(?:abliterated|uncensored|heretic|instruct|merged|ultra|native-mtp-preserved)/gi,'').replace(/\.(?:Q\d_K_[MSL]|IQ\d_[A-Z]+|Q8_0)$/i,'').replace(/-{2,}/g,'-').replace(/^-|-$/g,'');return s.length>28?s.slice(0,27)+'…':s||raw;}
 function renderModels(){const localModels=window.runtimeState?.models?.filter(m=>!/(?:mmproj|projector)/i.test(m.name))||[];const list=[...(localModels.length?localModels.map(m=>({id:'local',model:m.name,full:m.name.replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,''),label:shortModelLabel(m.name)})):[{id:'local',model:'local-qwen3',full:window.runtimeModel||t('本地模型'),label:shortModelLabel(window.runtimeModel||t('本地模型'))}]),...state.providers.flatMap(p=>[...new Set([p.model,...(state.preferences.providerModels?.[p.id]||[]),...(p.id===modelProvider?[modelName]:[])].filter(Boolean))].map(model=>({id:p.id,model,full:p.name+' · '+model,label:p.name+' · '+shortModelLabel(model)})))];if(!list.some(p=>p.id===modelProvider))modelProvider='local';if(!list.some(p=>p.id===modelProvider&&p.model===modelName))modelName=(modelProvider==='local'?list.find(p=>p.id==='local'&&p.model===window.runtimeState?.config.model):null)?.model||list.find(p=>p.id===modelProvider)?.model||'';const sel=$('#modelSelect');sel.innerHTML=list.map(p=>`<option value="${esc(JSON.stringify([p.id,p.model]))}" title="${esc(p.full)}">${esc(p.label)}</option>`).join('');sel.value=JSON.stringify([modelProvider,modelName]);const cur=list.find(p=>p.id===modelProvider&&p.model===modelName);sel.title=cur?.full||t('选择模型');$('#caption').textContent='';}
-function renderHeader(){const project=state.projects.find(p=>p.id===(current?.project_id||projectId));$('#modelSelect').hidden=!!settingsTab||(!current&&!projectId);$('#attachFiles').hidden=!!settingsTab||(!current&&!projectId);$('#refreshComposerModels').hidden=!!settingsTab||(!current&&!projectId);$('#breadcrumb').innerHTML=settingsTab?esc({general:tr('生成设置','Generation'),appearance:t('外观'),models:t('模型管理'),providers:t('模型管理'),plugins:t('工具与生图'),roleplay:t('角色卡库'),recycle:t('回收仓')}[settingsTab]):current?`${project?'<span class="breadcrumb-project">'+esc(project.name)+' /</span>':''}${esc(current.title)}`:project?esc(project.name):esc(t('新对话'));$('#conversationMenu').disabled=!current||!!settingsTab;const btc=$('#backToChat');if(btc)btc.hidden=!(settingsTab);const hb=$('#handoffBtn');if(hb){hb.hidden=!current||!!settingsTab;hb.disabled=!current||state.active.includes(current.id);}updateVisionToggle();updateWebSearchToggle();renderLoraSelect();updateMountButton();updateRuntimeLoadBar(window.runtimeState);$('#projectContext').innerHTML=project?`${projectSymbol(project,14)}<span>${esc(project.name)}</span>${project.folder?'<button class="icon" id="openProjectFolder" title="'+esc(tr('打开项目文件夹','Open project folder'))+'">'+icon('external-link',12)+'</button>':''}`:'';$('#openProjectFolder')?.addEventListener('click',guarded(()=>api('folder.open',project.id)));}
+function renderHeader(){const project=state.projects.find(p=>p.id===(current?.project_id||projectId));$('#modelSelect').hidden=!!settingsTab;$('#attachFiles').hidden=!!settingsTab;$('#refreshComposerModels').hidden=!!settingsTab;$('#breadcrumb').innerHTML=settingsTab?esc({general:tr('生成设置','Generation'),appearance:t('外观'),models:t('模型管理'),providers:t('模型管理'),plugins:t('工具与生图'),roleplay:t('角色卡库'),recycle:t('回收仓')}[settingsTab]):current?`${project?'<span class="breadcrumb-project">'+esc(project.name)+' /</span>':''}${esc(current.title)}`:project?esc(project.name):esc(t('新对话'));$('#conversationMenu').disabled=!current||!!settingsTab;const btc=$('#backToChat');if(btc)btc.hidden=!(settingsTab);const hb=$('#handoffBtn');if(hb){hb.hidden=!current||!!settingsTab;hb.disabled=!current||state.active.includes(current.id);}updateWebSearchToggle();renderLoraSelect();updateMountButton();updateRuntimeLoadBar(window.runtimeState);$('#projectContext').innerHTML=project?`${projectSymbol(project,14)}<span>${esc(project.name)}</span>${project.folder?'<button class="icon" id="openProjectFolder" title="'+esc(tr('打开项目文件夹','Open project folder'))+'">'+icon('external-link',12)+'</button>':''}`:'';$('#openProjectFolder')?.addEventListener('click',guarded(()=>api('folder.open',project.id)));}
 function renderContextStatus({tokens=0,limit=0,compressed=false,compacting=false}={}){
   const el=$('#contextStatus');if(!el)return;
   if(!current||settingsTab){el.hidden=true;el.innerHTML='';return;}
@@ -66,10 +66,10 @@ function welcomeHtml(){
   if(project){
     const pColor=/^#[0-9a-f]{6}$/i.test(project.color)?project.color:'#d97757';
     const starters=[tr('帮我梳理这一步的思路','Help me think through this step'),tr('检索本地资料或附件并总结','Search local files or attachments and summarize'),tr('直接开始起草内容','Start drafting right away')];
-    return `<div class="welcome"><div class="welcome-project-badge" style="--p-color:${pColor}">${projectSymbol(project,26)}</div><div class="welcome-eyebrow">${esc(t('项目工作区'))}</div><h1>${esc(project.name)}</h1><p>${esc(project.instructions?t('已挂载项目指令，直接输入即可开始。'):t('属于此项目的新对话，所有记录自动归档。'))}</p><div class="welcome-prompts">${starters.map(s=>`<button type="button" data-starter="${esc(s)}">${esc(s)}${icon('chevron-right',13)}</button>`).join('')}</div></div>`;
+    return `<div class="welcome"><div class="welcome-project-badge" style="--p-color:${pColor}">${projectSymbol(project,26)}</div><div class="welcome-eyebrow">${esc(t('项目工作区'))}</div><h1>${esc(project.name)}</h1><p>${esc(project.instructions?t('已挂载项目指令，直接输入即可开始。'):t('属于此项目的新对话，所有记录自动归档。'))}</p><div class="welcome-prompts">${starters.map((s,i)=>`<button type="button" data-starter="${esc(s)}">${icon(['message-square','file-text','folder'][i],16)}${esc(s)}${icon('chevron-right',13)}</button>`).join('')}</div></div>`;
   }
   const starters=[t('联网深挖一个最新话题'),t('拖入长文档并提炼要点'),t('帮我润色一段文字')];
-  return `<div class="welcome"><div class="welcome-symbol">${brandIcon}</div><div class="welcome-eyebrow">${esc(t('熟练度系统 · 本地工作台'))}</div><h1>${esc(greet)}</h1><p>${esc(t('本地模型、联网检索与知识库已就绪。'))}</p><div class="welcome-prompts">${starters.map(s=>`<button type="button" data-starter="${esc(s)}">${esc(s)}${icon('chevron-right',13)}</button>`).join('')}</div></div>`;
+  return `<div class="welcome"><div class="welcome-symbol">${brandIcon}</div><div class="welcome-eyebrow">${esc(t('熟练度系统 · 本地工作台'))}</div><h1>${esc(greet)}</h1><p>${esc(tr('今天想从哪里开始？','What would you like to work on?'))}</p><div class="welcome-prompts">${starters.map((s,i)=>`<button type="button" data-starter="${esc(s)}">${icon(['globe','file-text','message-square'][i],16)}${esc(s)}${icon('chevron-right',13)}</button>`).join('')}</div></div>`;
 }
 function updateLiveDrawingCard(card,sourceCard){
   const kind=sourceCard.dataset.liveKind||card.dataset.liveKind||'html';
@@ -212,6 +212,25 @@ setInterval(()=>{
   }
 },200);
 function resizePrompt(){const el=$('#prompt');el.style.height='auto';el.style.height=Math.min(150,Math.max(62,el.scrollHeight))+'px';positionQuickPanel();}
+const stoppingSessions=new Set(),preparingSends=new Set();
+async function stopGeneration(id){
+  if(stoppingSessions.has(id))return;
+  stoppingSessions.add(id);
+  updateSend();
+  if(preparingSends.has(id))return;
+  try{
+    const stopped=await api('chat.stop',id);
+    if(stopped===false){
+      stoppingSessions.delete(id);
+      await refresh();
+      updateSend();
+    }
+  }catch(error){
+    stoppingSessions.delete(id);
+    updateSend();
+    throw error;
+  }
+}
 function updateSend(){
 const permission=$('#toolPermission');
 const readonly=state.preferences.builtinTools?.mode==='readonly';
@@ -219,8 +238,16 @@ permission.textContent=readonly?t('只读'):t('执行');
 permission.setAttribute('aria-pressed',String(readonly));
 permission.classList.toggle('active',readonly);
 permission.title=readonly?tr('当前为只读模式（仅允许查询与读取，点击切回执行）','Read-only mode (query & read only; click to switch to Execute)'):tr('当前为执行模式（允许运行脚本与工具，点击切为只读）','Execute mode (scripts & tools allowed; click to switch to Read-only)');
-permission.disabled=state.active.includes(current?.id);const busy=state.active.includes(current?.id);$('#send').innerHTML=icon(busy?'square':'arrow-up',busy?13:18);$('#send').classList.toggle('stop',busy);$('#send').setAttribute('aria-label',busy?t('停止生成'):t('发送消息'));$('#send').disabled=!busy&&((!$('#prompt').value.trim()&&!draftAttachments.length)||uploadingAttachments>0);$('#modelSelect').disabled=busy;$('#refreshComposerModels').disabled=busy;if($('#loraSelect'))$('#loraSelect').disabled=busy;if($('#mountModelBtn'))$('#mountModelBtn').disabled=busy;const status=$('#composerStatus');
-  status.textContent='';
+permission.disabled=state.active.includes(current?.id);const busy=state.active.includes(current?.id);const sendButton=$('#send'),stopping=stoppingSessions.has(current?.id);
+const mode=busy?'square':'arrow-up';
+if(sendButton.dataset.mode!==mode){
+  sendButton.dataset.mode=mode;
+  sendButton.innerHTML=icon(mode,busy?13:18);
+  sendButton.classList.toggle('stop',busy);
+}
+sendButton.setAttribute('aria-label',stopping?tr('正在停止…','Stopping…'):busy?t('停止生成'):t('发送消息'));
+sendButton.disabled=stopping||!busy&&((!$('#prompt').value.trim()&&!draftAttachments.length)||uploadingAttachments>0);$('#modelSelect').disabled=busy;$('#refreshComposerModels').disabled=busy;if($('#loraSelect'))$('#loraSelect').disabled=busy;if($('#mountModelBtn'))$('#mountModelBtn').disabled=busy;const status=$('#composerStatus');
+  status.textContent=stopping?tr('正在停止…','Stopping…'):'';
   const saved=current?.task;
   const hasRealTask=saved&&(saved.pending?.length||(saved.files?.length>0)||['interrupted','paused','error'].includes(saved.status));const task=hasRealTask&&(saved.visible??(saved.steps?.length>=2||['interrupted','paused','error'].includes(saved.status)))?saved:null;
   const progress=$('#taskProgress');
@@ -250,7 +277,11 @@ permission.disabled=state.active.includes(current?.id);const busy=state.active.i
   }
 }
 $('#toolPermission').onclick=guarded(async()=>{const toReadonly=state.preferences.builtinTools?.mode!=='readonly';const next={...state.preferences.builtinTools,mode:toReadonly?'readonly':'execute'};await api('preferences.save',{builtinTools:next});state.preferences.builtinTools=next;updateSend();notify(toReadonly?tr('已切换为只读模式（禁止写删与修改）','Switched to Read-only mode (writes disabled)'):tr('已切换为执行模式','Switched to Execute mode'));});
-async function send(resume=false){resume=resume===true;if(state.active.includes(current?.id)){await api('chat.stop',current.id);return;}if(uploadingAttachments)return;const text=$('#prompt').value.trim(),files=[...draftAttachments],selection=[modelProvider,modelName];if(!resume&&!text&&!files.length)return;if(!current){await newChat({projectId});[modelProvider,modelName]=selection;renderModels();}const id=current.id;state.active.push(id);updateSend();try{if(typeof flushRoleplayBarSave==='function')await flushRoleplayBarSave();await api('chat.send',{sessionId:id,text,resume,attachments:resume?[]:files.map(a=>a.id),providerId:modelProvider,model:modelName,webSearchForced});if(!resume){$('#prompt').value='';drafts[id]='';draftAttachments=[];saveAttachments();renderAttachments();localStorage.setItem('proficiency.drafts',JSON.stringify(drafts));resizePrompt();}if(current?.id===id){
+async function send(resume=false){resume=resume===true;if(state.active.includes(current?.id))return stopGeneration(current.id);if(uploadingAttachments)return;const text=$('#prompt').value.trim(),files=[...draftAttachments],selection=[modelProvider,modelName];if(!resume&&!text&&!files.length)return;if(!current){await newChat({projectId});[modelProvider,modelName]=selection;renderModels();}const id=current.id;state.active.push(id);preparingSends.add(id);updateSend();try{
+  if(typeof flushRoleplayBarSave==='function')await flushRoleplayBarSave();
+  preparingSends.delete(id);
+  if(stoppingSessions.delete(id)){state.active=state.active.filter(x=>x!==id);return;}
+  await api('chat.send',{sessionId:id,text,resume,attachments:resume?[]:files.map(a=>a.id),providerId:modelProvider,model:modelName,webSearchForced});if(!resume){$('#prompt').value='';drafts[id]='';draftAttachments=[];saveAttachments();renderAttachments();localStorage.setItem('proficiency.drafts',JSON.stringify(drafts));resizePrompt();}if(current?.id===id){
   const prevMsgs=new Map((current.messages||[]).map(m=>[m.id,m]));
   const fresh=await api('session.get',id);
   if(current?.id===id){
@@ -264,7 +295,7 @@ async function send(resume=false){resume=resume===true;if(state.active.includes(
     current=fresh;
     renderMessages(true);
   }
-}await refresh();renderHeader();}catch(e){$('#prompt').value=text;draftAttachments=files;saveAttachments();renderAttachments();state.active=state.active.filter(x=>x!==id);saveDraft();throw e;}finally{updateSend();}}
+}await refresh();renderHeader();}catch(e){preparingSends.delete(id);stoppingSessions.delete(id);$('#prompt').value=text;draftAttachments=files;saveAttachments();renderAttachments();state.active=state.active.filter(x=>x!==id);saveDraft();throw e;}finally{updateSend();}}
 workspace.onStream(guarded(async e=>{
   if(e.type==='digesting'&&current?.id===e.sessionId){const fileTag=e.fileTotal>1?`（文件 ${e.fileIndex}/${e.fileTotal}）`:'';const label=e.phase==='reading'?`正在读取并解析附件${fileTag}…`:`正在整理附件内容${fileTag}…`;renderToolActivity(label);return;}
   if(e.type==='notice'){if(current?.id===e.sessionId)notify(e.label);return;}
@@ -273,6 +304,7 @@ workspace.onStream(guarded(async e=>{
   if(e.type==='compacting'&&current?.id===e.sessionId){renderContextStatus({compacting:true});}
   if(e.type==='context'&&current?.id===e.sessionId){if(current){current.last_tokens=e.tokens;current.last_limit=e.limit;}renderContextStatus({tokens:e.tokens,limit:e.limit,compressed:e.compressed});}
   if(e.type==='begin'&&!state.active.includes(e.sessionId))state.active.push(e.sessionId);
+  if(e.type==='delta'&&stoppingSessions.has(e.sessionId))return;
   if(e.type==='delta'&&current?.id===e.sessionId){
     let m=current.messages.find(m=>m.id===e.answerId);
     if(!m){m={id:e.answerId,role:'assistant',status:'streaming',model:(modelName||'').replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'')};current.messages.push(m);}
@@ -334,8 +366,9 @@ workspace.onStream(guarded(async e=>{
       }
     }
   }
+  if(e.type==='delta')return;
   if(e.type==='answer-recovery'&&current?.id===e.sessionId)notify(tr('模型未返回正文，正在自动补答…','Model returned thinking only — auto-recovering answer…'));
-  if(e.type==='done'){clearSessionApprovals(e.sessionId);if(current?.id===e.sessionId)renderToolActivity('');if(current?.id===e.sessionId)renderContextStatus({tokens:current?.last_tokens||0,limit:current?.last_limit||0,compressed:!!current?.context});const meta=thinkingMeta.get(e.answerId);if(meta?.start&&!meta.duration){meta.duration=((Date.now()-meta.start)/1000).toFixed(1);if(meta.userToggled===undefined)meta.userToggled=false;thinkingMeta.set(e.answerId,meta);}state.active=state.active.filter(x=>x!==e.sessionId);if(current?.id===e.sessionId){const doneSession=await api('session.get',e.sessionId);if(current?.id===e.sessionId){current=doneSession;renderMessages();}}if(e.error)notify(e.error);await refresh();renderHeader();}updateSend();
+  if(e.type==='done'){stoppingSessions.delete(e.sessionId);window._streamPaintQueue?.delete(e.answerId);clearSessionApprovals(e.sessionId);if(current?.id===e.sessionId)renderToolActivity('');if(current?.id===e.sessionId)renderContextStatus({tokens:current?.last_tokens||0,limit:current?.last_limit||0,compressed:!!current?.context});const meta=thinkingMeta.get(e.answerId);if(meta?.start&&!meta.duration){meta.duration=((Date.now()-meta.start)/1000).toFixed(1);if(meta.userToggled===undefined)meta.userToggled=false;thinkingMeta.set(e.answerId,meta);}state.active=state.active.filter(x=>x!==e.sessionId);if(current?.id===e.sessionId){const doneSession=await api('session.get',e.sessionId);if(current?.id===e.sessionId){current=doneSession;renderMessages();}}if(e.error)notify(e.error);await refresh();renderHeader();}updateSend();
 }));
 function form(title,fields,onSubmit,submit=t('保存')){dialogSubmit=onSubmit;$('#dialogTitle').textContent=title;$('#dialogFields').innerHTML=fields;$('#confirmDialog').textContent=submit;$('#formDialog').showModal();setTimeout(()=>$('#dialogFields input')?.focus(),30);}
 const input=(name,label,value='',type='text')=>`<div class="field"><label for="field-${name}">${label}</label><input id="field-${name}" name="${name}" type="${type}" value="${esc(value)}" ${['name','title'].includes(name)?'required maxlength="120"':''}></div>`;
@@ -427,12 +460,17 @@ function menu(anchor,items){
 document.addEventListener('pointerdown',e=>{if(!$('#menu').contains(e.target)&&!e.target.closest('[data-session-menu],[data-project-menu],[data-section-menu],#conversationMenu,#projectLandingMenu,#sidebarMenu,#toolsDockBtn'))$('#menu').hidden=true;});
 window.addEventListener('resize',()=>{if($('#menu')&&!$('#menu').hidden)$('#menu').hidden=true;});
 document.querySelector('.sidebar-scroll')?.addEventListener('scroll',()=>{if($('#menu')&&!$('#menu').hidden)$('#menu').hidden=true;},{passive:true});
-function settingsFrame(tab,content){const title={models:t('模型管理'),plugins:t('工具与生图'),roleplay:t('角色卡库'),general:tr('生成设置','Generation'),appearance:t('外观')}[tab]||tr('设置','Settings');return `<div class="settings-shell"><div class="settings-header"><div><span class="settings-eyebrow">${esc(t('工作区 / 设置'))}</span><h1>${esc(title)}</h1></div><div style="display:flex;align-items:center;gap:8px"><button type="button" data-lang-toggle style="padding:4px 10px;font-size:12px" title="${esc(t('界面语言'))}">${isEn()?'中文':'EN'}</button><span class="save-status" id="saveStatus">${icon('check',13)} ${esc(tab==='models'?t('保存后应用'):t('自动保存'))}</span></div></div><nav class="settings-tabs">${[['models',t('模型')],['plugins',t('工具与生图')],['roleplay',t('角色卡')],['general',t('生成')],['appearance',t('外观')]].map(([id,label])=>`<button data-settings="${id}" class="${tab===id?'active':''}">${esc(label)}</button>`).join('')}</nav>${content}</div>`;}
-async function settings(tab='models'){const sequence=++settingsSequence;
+function settingsFrame(tab,content){const title={vectors:tr('模型管理','Model management'),models:t('模型管理'),plugins:t('工具与生图'),roleplay:t('角色卡库'),general:tr('生成设置','Generation'),appearance:t('外观')}[tab]||tr('设置','Settings');return `<div class="settings-shell"><div class="settings-header"><div><span class="settings-eyebrow">${esc(t('工作区 / 设置'))}</span><h1>${esc(title)}</h1></div><div style="display:flex;align-items:center;gap:8px"><button type="button" data-lang-toggle style="padding:4px 10px;font-size:12px" title="${esc(t('界面语言'))}">${isEn()?'中文':'EN'}</button><span class="save-status" id="saveStatus">${icon('check',13)} ${esc(tab==='vectors'?tr('下次加载生效','Next model load'):tab==='models'?t('保存后应用'):t('自动保存'))}</span></div></div><nav class="settings-tabs">${[['models',t('模型')],['plugins',t('工具与生图')],['roleplay',t('角色卡')],['general',t('生成')],['appearance',t('外观')]].map(([id,label])=>`<button data-settings="${id}" class="${(tab==='vectors'?'models':tab)===id?'active':''}">${esc(label)}</button>`).join('')}</nav>${['models','vectors'].includes(tab)?`<nav class="model-pages"><button data-settings="models" class="${tab==='models'?'active':''}">${tr('模型配置','Configuration')}</button><button data-settings="vectors" class="${tab==='vectors'?'active':''}">${tr('控制向量','Control vectors')}</button></nav>`:''}${content}</div>`;}
+async function settings(tab='models'){
+  const selectedModel=settingsTab==='vectors'?$('#vfModel')?.value:tab==='vectors'?$('#runtimeModel')?.value:null;
+  const sequence=++settingsSequence;
   if(tab==='providers')tab='models';
   saveDraft();closeQuickPanel();settingsTab=tab;$('#chatView').hidden=true;if($('#roleplayView'))$('#roleplayView').hidden=true;$('#settingsView').hidden=false;renderHeader();renderSidebar();
   if(tab==='general'){renderGenerationSettings();}else if(tab==='appearance'){renderAppearance();}else if(tab==='roleplay'){
     await renderRoleplaySettings(sequence);
+    if(sequence!==settingsSequence)return;
+  }else if(tab==='vectors'){
+    await renderVectors(sequence,selectedModel);
     if(sequence!==settingsSequence)return;
   }else if(tab==='models'){
     const s=await api('runtime.status');if(sequence!==settingsSequence)return;window.runtimeState=s;
@@ -440,8 +478,19 @@ async function settings(tab='models'){const sequence=++settingsSequence;
       <div class="setting-panel">
         <div class="panel-head-row"><h3>${esc(t('当前本地模型'))}</h3><span id="runtimeStatus" class="status-label">${esc(runtimeStatusLabel(s))}</span></div>
         <div class="field"><label for="runtimeModel">${esc(t('模型'))}</label><select id="runtimeModel">${s.models.map(m=>`<option value="${esc(m.name)}" ${m.name===s.config.model?'selected':''}>${esc(m.name.replace(/-00001-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,''))}</option>`).join('')}</select></div>
+        <div class="setting-row">
+          <div><label for="visionSwitch">${esc(tr('视觉识别','Vision'))}</label>
+            <div class="settings-muted" id="visionCapability"></div></div>
+          <label class="toggle" id="visionToggle"><input type="checkbox" id="visionSwitch" aria-label="${esc(tr('视觉识别','Vision'))}"><span></span></label>
+        </div>
+        <div id="stemSettings" class="setting-row" hidden>
+          <div><label for="stemScale">${esc(tr('Qwen4 理工增强','Qwen4'))} · STEM RFT v4</label>
+            <div class="settings-muted">${esc(tr('本轮带图片时自动归零，纯文本时恢复。','Image turns use zero. Text turns restore this scale.'))}</div></div>
+          <select id="stemScale">${[0.1,0.2,0.3,0.4,0.5,0.6,0.7,0.8,0.9,1].map(n=>`<option value="${n}">${n.toFixed(1)}</option>`).join('')}</select>
+          <label class="toggle"><input id="stemEnabled" aria-label="STEM RFT v4" type="checkbox"><span></span></label>
+        </div>
         <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><label for="runtimeLora" style="margin:0">${esc(t('LoRA 适配器'))}</label><button id="importLoraInline" type="button" style="padding:3px 10px;font-size:12px">${esc(t('导入 LoRA'))}</button></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><select id="runtimeLora" style="flex:1"><option value="">${esc(t('不使用 LoRA'))}</option></select><select id="runtimeLoraScale" title="${esc(tr('LoRA 权重系数（--lora-scaled）','LoRA scale factor (--lora-scaled)'))}" style="width:116px">${[0.4,0.5,0.6,0.7,0.8,0.9,1.0,1.2].map(v=>`<option value="${v}" ${Math.abs((s.config.loraScale??1)-v)<0.01?'selected':''}>${esc(tr('权重 '+v.toFixed(1),'Weight '+v.toFixed(1)))}</option>`).join('')}</select></div></div>
-        <div class="field"><div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><label for="runtimeControlVector" style="margin:0">${esc(t('控制向量（Control Vector）'))}</label><div style="display:flex;align-items:center;gap:8px"><label class="toggle" title="${esc(t('启用或停用当前模型的控制向量'))}"><input id="controlVectorEnabled" type="checkbox" ${s.config.controlVectorEnabled?'checked':''}><span></span></label><button id="importControlVectorInline" type="button" style="padding:3px 10px;font-size:12px">${esc(t('导入控制向量'))}</button></div></div><div style="display:flex;gap:8px;align-items:center;margin-top:6px"><select id="runtimeControlVector" style="flex:1"><option value="">${esc(t('不使用控制向量'))}</option></select><select id="runtimeControlVectorMode" aria-label="Control vector mode" style="width:130px"><option value="add">${esc(tr('加法','Add'))}</option><option value="project">${esc(tr('正交投影','Projection'))}</option></select><select id="runtimeControlVectorScale" title="${esc(tr('控制向量强度（--control-vector-scaled）','Control vector scale (--control-vector-scaled)'))}" style="width:116px">${[...new Set([-2,-1.5,-1,-0.5,-0.25,-0.1,0,0.1,0.25,0.5,0.75,1,1.25,1.5,1.75,2,s.config.controlVectorScale??1,...Object.values(s.config.controlVectorScales||{})])].sort((a,b)=>a-b).map(v=>`<option value="${v}" ${Math.abs((s.config.controlVectorScale??1)-v)<0.01?'selected':''}>${esc(tr('强度 '+v.toFixed(2).replace(/\.?0+$/,''),'Scale '+v.toFixed(2).replace(/\.?0+$/,'')))}</option>`).join('')}</select></div><div class="settings-muted" style="margin-top:4px">${esc(t('按模型自动记忆，切换模型时自动挂载对应控制向量与开关状态（目录：control_vectors/）。'))} ${esc(tr('加法支持正负强度。正交投影按层移除指定方向，0 保留原样，1 完全投影。NHT 原配投影 1，层 1–39。','Add supports signed scales. Projection removes the selected direction per layer (0 = unchanged, 1 = full). NHT uses projection at 1, layers 1–39.'))}</div></div>
+
         <div class="field">
           <label for="runtimeKv">KV Cache</label>
           <select id="runtimeKv">${[['auto',tr('自动','Auto')],['q8_0','K q8_0 / V q8_0'],['k8v4','K q8_0 / V q4_0'],['q4_0','K q4_0 / V q4_0']].map(([id,label])=>`<option value="${id}" ${id===s.config.kvCacheMode?'selected':''}>${esc(label)}</option>`).join('')}</select>
@@ -449,16 +498,28 @@ async function settings(tab='models'){const sequence=++settingsSequence;
           <small id="kvHint"></small>
         </div>
         <div style="margin-top:10px">${rangeControl({id:'field-context',label:t('上下文长度'),value:s.config.context,min:512,max:262144,scale:[512,1024,2048,4096,8192,16384,32768,65536,131072,262144],unit:'tokens'})}</div>
-        <div class="setting-row" style="margin:10px 0 4px"><div><label for="visionEnabled" style="color:var(--fg);font-weight:500">${esc(t('启用视觉外挂（按需加载 mmproj）'))}</label><div class="settings-muted">${esc(t('关闭可省约 0.9 GB 内存，需看图时再开。'))}</div></div><label class="toggle"><input id="visionEnabled" type="checkbox" ${s.config.visionEnabled?'checked':''}><span></span></label></div>
+
         <div class="setting-actions" style="margin-top:14px"><button class="primary" id="runtimeApply">${esc(t('保存并应用'))}</button><button id="runtimeStop">${esc(t('停止服务'))}</button><button id="runtimeTest">${esc(t('测试连接'))}</button></div>
       </div>
       <details class="setting-panel settings-fold">
-        <summary>${esc(t('高级引擎与加速参数（MTP · 软接受 · GPU · 端口 · 视觉文件）'))}</summary>
+        <summary>${esc(t('高级引擎与加速参数（MTP · 软接受 · GPU · 端口）'))}</summary>
         <div class="fold-body">
           <div class="setting-row" style="margin:0 0 12px"><div><label for="mtpEnabled" style="color:var(--fg);font-weight:500">${esc(t('投机解码加速（自适应）'))}</label><div id="mtpHint" class="settings-muted">${esc(translateDynamic(s.mtp?.reason||'支持的模型会自动匹配投机解码模式。'))}</div></div><label class="toggle"><input id="mtpEnabled" type="checkbox" ${s.mtp?.supported&&s.config.mtpEnabled?'checked':''} ${s.mtp?.supported?'':'disabled'}><span></span></label></div>
           <div class="runtime-grid">
             <div class="field"><label for="mtpDraftMax">${esc(t('草稿预测深度'))}</label><select id="mtpDraftMax">${[1,2,3,4,5,6,7,8].map(n=>`<option value="${n}" ${(s.config.mtpDraftMax||1)===n?'selected':''}>${n} ${n===1?'token':'tokens'}</option>`).join('')}</select></div>
-            <div class="field"><label for="ubatchSize">${esc(t('预填充微批（-ub）'))}</label><select id="ubatchSize">${[[512,t('512（省内存）')],[1024,t('1024（长文提速）')],[2048,t('2048（高吞吐）')]].map(([n,lbl])=>`<option value="${n}" ${(s.config.ubatchSize||512)===n?'selected':''}>${esc(lbl)}</option>`).join('')}</select></div>
+            <div class="field"><label for="ubatchSize">${esc(t('预填充微批（-ub）'))}</label><select id="ubatchSize">${[[128,'128'],[256,'256'],[512,t('512（省内存）')],[1024,t('1024（长文提速）')],[2048,t('2048（高吞吐）')],[4096,'4096']].map(([n,lbl])=>`<option value="${n}" ${(s.config.ubatchSize||512)===n?'selected':''}>${esc(lbl)}</option>`).join('')}</select></div>
+          </div>
+          <div class="setting-row">
+            <div><label for="memorySaver">${esc(tr('省内存模式','Memory saver'))}</label>
+              <div class="settings-muted">${esc(tr('微批上限 256，保留 4 个检查点，关闭额外的提示缓存。切换会话或处理长文时可能变慢。','Caps micro-batches at 256, keeps four checkpoints and disables extra prompt caching. Long prompts and session switches may be slower.'))}</div></div>
+            <label class="toggle"><input id="memorySaver" type="checkbox" ${s.config.memorySaver!==false?'checked':''}><span></span></label>
+          </div>
+          <div class="field">
+            <div id="memoryHint" class="settings-muted"></div>
+            <div id="memoryAvailable" class="settings-muted"></div>
+            <label for="idleMinutes">${esc(tr('闲置后释放模型内存','Release model memory when idle'))}</label>
+            <select id="idleMinutes">${[0,5,10,15,30,60].map(n=>`<option value="${n}" ${(s.config.idleMinutes??15)===n?'selected':''}>${n?n+tr(' 分钟',' min'):tr('从不','Never')}</option>`).join('')}</select>
+            <small>${esc(tr('生成过程中不会休眠。下一次发送消息会自动重新加载模型。','The model stays awake during generation and reloads automatically on the next message.'))}</small>
           </div>
           <fieldset id="softAcceptSettings" class="soft-accept">
             <legend>${esc(t('软接受 gamma'))}</legend>
@@ -469,7 +530,6 @@ async function settings(tab='models'){const sequence=++settingsSequence;
           <div class="runtime-grid" style="margin-top:12px">
             ${rangeControl({id:'field-gpuPercent',label:t('GPU 加速比例'),value:s.config.gpuPercent??(s.config.gpuLayers>=41?100:s.config.gpuLayers<=0?0:Math.round(s.config.gpuLayers/41*100)),min:0,max:100,step:5,unit:'%'})}
             ${input('port',t('端口'),s.config.port,'number')}
-            <div class="field"><label for="runtimeVision">${esc(t('视觉投影文件（mmproj）'))}</label><select id="runtimeVision"><option value="">${esc(t('未配置'))}</option>${(s.visionModels||[]).map(m=>`<option value="${esc(m.name)}" ${m.name===s.config.mmproj?'selected':''}>${esc(m.name)}</option>`).join('')}</select></div>
             <div class="field"><label>${esc(t('开机行为'))}</label><label style="display:flex;align-items:center;gap:8px;margin-top:6px"><input id="autoStart" style="width:auto" type="checkbox" ${s.config.autoStart?'checked':''}>${esc(t('随软件启动本地模型'))}</label></div>
           </div>
         </div>
@@ -503,10 +563,7 @@ async function settings(tab='models'){const sequence=++settingsSequence;
       }finally{showKvSettings();}
     });
     $('#runtimeApply').onclick=guarded(async()=>{const button=$('#runtimeApply');
-      if($('#runtimeControlVectorMode').value==='add'&&$('#controlVectorEnabled').checked&&/qwen4-35b-a3b-cvec-nht\.gguf$/i.test($('#runtimeControlVector').value)&&Math.abs(+$('#runtimeControlVectorScale').value)>=0.5){
-        if(!confirm(tr('NHT 原配投影模式。本机加法模式下 −0.5 已出现重复数字，建议关闭或先尝试低强度。仍要启用吗？','NHT is designed for projection. At −0.5 this additive engine produced repeated digits. Enable anyway?')))return;
-      }
-      button.disabled=true;try{const applied=await api('runtime.apply',{model:$('#runtimeModel').value,mmproj:$('#runtimeVision').value,lora:$('#runtimeLora').value,loraScale:+$('#runtimeLoraScale').value,controlVector:$('#runtimeControlVector').value,controlVectorEnabled:$('#controlVectorEnabled').checked,controlVectorMode:$('#runtimeControlVectorMode').value,controlVectorScale:+$('#runtimeControlVectorScale').value,visionEnabled:$('#visionEnabled').checked,context:+$('#field-context').value,gpuPercent:+$('#field-gpuPercent').value,gpuLayers:(+$('#field-gpuPercent').value>=100?99:+$('#field-gpuPercent').value<=0?0:Math.max(1,Math.round(+$('#field-gpuPercent').value/100*41))),port:+$('#field-port').value,autoStart:$('#autoStart').checked,mtpEnabled:$('#mtpEnabled').checked,mtpDraftMax:+$('#mtpDraftMax').value,softAcceptGamma:+$('#softAcceptGamma').value,ubatchSize:+$('#ubatchSize').value});updateVisionToggle();window.runtimeModel=$('#runtimeModel').value.replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'');renderModels();notify(applied?.visionNotice||tr('设置已应用','Settings applied'));}finally{button.disabled=false;}});
+      button.disabled=true;try{const applied=await api('runtime.apply',{model:$('#runtimeModel').value,...($('#visionToggle').hidden?{}:{vision:$('#visionSwitch').checked}),...($('#stemSettings').hidden?{}:{stem:{enabled:$('#stemEnabled').checked,scale:+$('#stemScale').value}}),lora:$('#runtimeLora').value,loraScale:+$('#runtimeLoraScale').value,context:+$('#field-context').value,gpuPercent:+$('#field-gpuPercent').value,gpuLayers:(+$('#field-gpuPercent').value>=100?99:+$('#field-gpuPercent').value<=0?0:Math.max(1,Math.round(+$('#field-gpuPercent').value/100*41))),port:+$('#field-port').value,autoStart:$('#autoStart').checked,mtpEnabled:$('#mtpEnabled').checked,mtpDraftMax:+$('#mtpDraftMax').value,softAcceptGamma:+$('#softAcceptGamma').value,memorySaver:$('#memorySaver').checked,idleMinutes:+$('#idleMinutes').value,ubatchSize:+$('#ubatchSize').value});await pollRuntime();Object.assign(s,window.runtimeState);window.runtimeModel=$('#runtimeModel').value.replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'');renderModels();notify(t(applied?.visionNotice||'')||tr('设置已应用','Settings applied'));}finally{button.disabled=false;}});
     $('#runtimeStop').onclick=guarded(async()=>{await api('runtime.stop');await pollRuntime();});$('#runtimeTest').onclick=guarded(async()=>{const r=await api('runtime.test');notify(r||t('连接成功'));});$('#importModel').onclick=guarded(async()=>{await api('runtime.import');await settings('models');});$('#addProvider')?.addEventListener('click',()=>providerForm());document.querySelectorAll('[data-edit-provider]').forEach(b=>b.onclick=()=>providerForm(state.providers.find(p=>p.id===b.dataset.editProvider)));$('#downloadModel').onclick=guarded(async()=>{await api('runtime.download',$('#downloadUrl').value.trim());$('#downloadUrl').value='';notify(tr('下载已开始','Download started'));await pollRuntime();});const syncMtpUi=(modelName)=>{
       const cap=s.modelMtpMap?.[modelName]||{supported:false,reason:tr('当前模型不支持 MTP 投机解码','This model does not support MTP speculative decoding')};
       const chk=$('#mtpEnabled'),depth=$('#mtpDraftMax'),hint=$('#mtpHint');
@@ -520,6 +577,16 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         if(cap.mode==='dflash2'&&(modelName!==s.config.model||s.config.mtpModels?.[modelName]===undefined))depth.value=String(cap.defaultDraftMax);
       }
     };
+    function memoryHint(){
+      const selected=$('#runtimeModel').value,saver=$('#memorySaver').checked;
+      const ub=Number($('#ubatchSize').value);
+      const skip=saver&&+ $('#field-context').value>65536&&!!s.qwen4MemoryModels?.includes(selected);
+      $('#memoryHint').textContent=tr('启动微批 ','Launch micro-batch ')+(saver?Math.min(256,ub):ub)
+        +(skip?tr(' · 此模型超过 64K，省内存模式会暂停 MTP，保留开关偏好。',' · Above 64K, memory saver pauses MTP for this model and keeps your preference.'):'');
+    }
+    $('#memorySaver').onchange=memoryHint;
+    $('#ubatchSize').onchange=memoryHint;
+    $('#field-context').addEventListener('input',memoryHint);
     const gamma=$('#softAcceptGamma');
     gamma.value=String(s.config.softAcceptGamma??0.35);
     function refreshSoftAccept(){
@@ -534,7 +601,13 @@ async function settings(tab='models'){const sequence=++settingsSequence;
     gamma.oninput=()=>{refreshSoftAccept();$('#saveStatus').textContent=tr('待应用','Pending');};
     $('#softAcceptReset').onclick=()=>{gamma.value='0.35';gamma.oninput();};
     $('#mtpEnabled').onchange=refreshSoftAccept;
+    $('#stemEnabled').onchange=()=>{$('#stemScale').disabled=!$('#stemEnabled').checked;};
     const syncLoraUi=(modelName)=>{
+      const stem=s.stemMap?.[modelName];
+      $('#stemSettings').hidden=!stem;
+      $('#stemEnabled').checked=!!stem?.enabled;
+      $('#stemScale').disabled=!stem?.enabled;
+      $('#stemScale').value=String(stem?.scale??0.5);
       const list=(s.modelLoraMap?.[modelName]||s.loras||[]);
       const remembered=s.config.loraAdapters?.[modelName];
       const targetLora=remembered!==undefined?remembered:(modelName===s.config.model?(s.config.lora||''):'');
@@ -550,52 +623,31 @@ async function settings(tab='models'){const sequence=++settingsSequence;
         scaleSel.disabled=!sel?.value;
       }
     };
-    const syncVectorMode=()=>{
-      const mode=$('#runtimeControlVectorMode'),scale=$('#runtimeControlVectorScale');
-      const project=mode.value==='project';
-      mode.disabled=!$('#runtimeControlVector').value||!$('#controlVectorEnabled').checked;
-      for(const opt of scale.options)opt.disabled=project&&(+opt.value<0||+opt.value>1);
-      if(project&&(+scale.value<0||+scale.value>1))scale.value='1';
-    };
-    const syncControlVectorUi=(modelName)=>{
-      const list=(s.modelControlVectorMap?.[modelName]||s.controlVectors||[]);
-      const remembered=s.config.controlVectors?.[modelName];
-      const targetCvec=remembered!==undefined?remembered:(modelName===s.config.model?(s.config.controlVector||''):'');
-      const sel=$('#runtimeControlVector'),chk=$('#controlVectorEnabled'),scaleSel=$('#runtimeControlVectorScale');
-      if(sel){
-        sel.innerHTML=`<option value="">${esc(t('不使用控制向量'))}</option>`+list.map(c=>`<option value="${esc(c.name)}" ${c.compatible===false?'disabled':''}>${esc(c.name)}${c.compatible===false?esc(tr('（与当前模型不匹配）',' (incompatible)')):''}</option>`).join('');
-        sel.value=list.some(c=>c.name===targetCvec&&c.compatible!==false)?targetCvec:'';
-      }
-      const hasFile=!!sel?.value;
-      const rememberedEn=s.config.controlVectorEnabledModels?.[modelName];
-      const enabled=hasFile&&(rememberedEn!==undefined?!!rememberedEn:(modelName===s.config.model?!!s.config.controlVectorEnabled:false));
-      if(chk){chk.disabled=!hasFile;chk.checked=enabled;}
-      if(scaleSel){
-        const sc=s.config.controlVectorScales?.[modelName]??s.config.controlVectorScale??1;
-        scaleSel.value=String(Number(sc));
-        scaleSel.disabled=!hasFile||!enabled;
-        $('#runtimeControlVectorMode').value=s.config.controlVectorModes?.[modelName]||'add';
-        syncVectorMode();
-      }
-    };
     $('#importLoraInline')?.addEventListener('click',guarded(async()=>{await api('runtime.importLora');await settings('models');}));
     $('#runtimeLora')?.addEventListener('change',()=>{if($('#runtimeLoraScale'))$('#runtimeLoraScale').disabled=!$('#runtimeLora').value;$('#saveStatus').textContent=tr('待应用','Pending');});
     $('#runtimeLoraScale')?.addEventListener('change',()=>{$('#saveStatus').textContent=tr('待应用','Pending');});
-    $('#importControlVectorInline')?.addEventListener('click',guarded(async()=>{await api('runtime.importControlVector');await settings('models');}));
-    $('#runtimeControlVector')?.addEventListener('change',()=>{const hasFile=!!$('#runtimeControlVector').value;if($('#controlVectorEnabled')){$('#controlVectorEnabled').disabled=!hasFile;$('#controlVectorEnabled').checked=hasFile;}if($('#runtimeControlVectorScale'))$('#runtimeControlVectorScale').disabled=!hasFile;$('#saveStatus').textContent=tr('待应用','Pending');});
-    $('#controlVectorEnabled')?.addEventListener('change',()=>{if($('#runtimeControlVectorScale'))$('#runtimeControlVectorScale').disabled=!$('#runtimeControlVector').value||!$('#controlVectorEnabled').checked;$('#saveStatus').textContent=tr('待应用','Pending');});
-    $('#runtimeControlVector')?.addEventListener('change',syncVectorMode);
-    $('#controlVectorEnabled')?.addEventListener('change',syncVectorMode);
-    $('#runtimeControlVectorMode')?.addEventListener('change',()=>{
-      syncVectorMode();$('#saveStatus').textContent=tr('待应用','Pending');
-    });
-    $('#runtimeControlVectorScale')?.addEventListener('change',()=>{$('#saveStatus').textContent=tr('待应用','Pending');});
     syncMtpUi($('#runtimeModel').value);
     syncLoraUi($('#runtimeModel').value);
-    syncControlVectorUi($('#runtimeModel').value);
     refreshSoftAccept();
-    $('#runtimeModel').onchange=()=>{const model=$('#runtimeModel').value;syncMtpUi(model);syncLoraUi(model);syncControlVectorUi(model);refreshSoftAccept();$('#runtimeVision').value=s.config.visionProjectors?.[model]||'';};
-    bindRanges($('#settingsView'),()=>{$('#saveStatus').textContent=tr('待应用','Pending');});bindModelRows();await pollRuntime();
+    const vision=$('#visionSwitch');
+    function showVision(model){
+      const matched=!!s.visionMatches?.[model];
+      $('#visionToggle').hidden=!matched;
+      vision.disabled=!matched;
+      vision.checked=matched&&s.config.visionByModel?.[model]===true;
+      vision.onchange=()=>{
+        $('#visionCapability').textContent=!matched?tr('未找到匹配的视觉文件','No matching vision file'):
+          vision.checked?tr('使用 CPU 识别图片','Process images on CPU'):tr('仅文本，不加载视觉文件','Text only. Vision file will not load.');
+      };
+      vision.onchange();
+    }
+    showVision($('#runtimeModel').value);
+    $('#runtimeModel').onchange=()=>{const model=$('#runtimeModel').value;syncMtpUi(model);syncLoraUi(model);refreshSoftAccept();showVision(model);memoryHint();};
+    if(selectedModel&&s.models.some(m=>m.name===selectedModel)){
+      $('#runtimeModel').value=selectedModel;
+      $('#runtimeModel').onchange();
+    }
+    bindRanges($('#settingsView'),()=>{$('#saveStatus').textContent=tr('待应用','Pending');memoryHint();},memoryHint);memoryHint();bindModelRows();await pollRuntime();
   }else if(tab==='plugins'){
     await renderPluginsSettings(sequence);
     if(sequence!==settingsSequence)return;
@@ -603,11 +655,11 @@ async function settings(tab='models'){const sequence=++settingsSequence;
   bindSettingTabs();renderNavigation();
 }
 function modelRows(s){return s.models.map(m=>{const cap=s.modelMtpMap?.[m.name];const badge=cap?.supported?`<span class="model-badge">${esc(cap.mode==='native'?t('内置 MTP'):cap.mode==='dspark'?'DSpark':cap.mode==='dflash2'?'DFlash2':t('外挂 MTP'))}</span>`:'';const shard=m.name.match(/-00001-of-(\d{5})\.gguf$/i);const shardBadge=shard?`<span class="model-badge">${esc(tr(`${Number(shard[1])} 分片`,`${Number(shard[1])} shards`))}</span>`:'';return `<div class="model-row"><div><div class="item-title">${esc(m.name.replace(/-00001-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,''))}${badge}${shardBadge}</div><div class="item-sub">${(m.size/1073741824).toFixed(2)} GB</div></div><button data-use-model="${esc(m.name)}">${esc(t('选择'))}</button></div>`;}).join('')||`<div class="empty-state">${esc(t('暂无模型'))}</div>`;}
-function runtimeStatusLabel(s){return s.online?(s.owned&&s.config.mtpEnabled&&s.mtp?.mode==='dflash2'?t('服务在线 · DFlash2'):t('服务在线')):s.owned?t('正在加载'):t('未启动');}
+function runtimeStatusLabel(s){return s.sleeping?tr('已休眠 · 发送时唤醒','Asleep · wakes on send'):s.online?(s.owned&&s.config.mtpEnabled&&s.mtp?.mode==='dflash2'?t('服务在线 · DFlash2'):t('服务在线')):s.owned?t('正在加载'):t('未启动');}
 function bindModelRows(){document.querySelectorAll('[data-use-model]').forEach(b=>b.onclick=()=>{$('#runtimeModel').value=b.dataset.useModel;$('#runtimeModel').dispatchEvent(new Event('change'));$('#runtimeModel').scrollIntoView({block:'center',behavior:'smooth'});});}
-async function pollRuntime(){const s=await api('runtime.status');const prevLoading=!!window.wasRuntimeLoading;window.runtimeState=s;window.wasRuntimeLoading=!!(s.owned&&!s.online);if(prevLoading&&s.online)notify(tr('本地模型已挂载就绪','Local model is ready'));$('#onlineDot')?.classList.toggle('online',s.online);document.querySelector('.nav-status')?.classList.toggle('online',s.online);window.runtimeModel=s.config.model.replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'');updateVisionToggle();renderLoraSelect();updateMountButton();updateRuntimeLoadBar(s);clearTimeout(window.fastRuntimePoll);if(s.owned&&!s.online)window.fastRuntimePoll=setTimeout(()=>pollRuntime().catch(()=>{}),600);if(settingsTab!=='models')return;$('#runtimeStatus').textContent=runtimeStatusLabel(s);$('#runtimeStatus').classList.toggle('online',s.online);$('#runtimeStop').disabled=!s.owned;$('#runtimeTest').disabled=!s.online;$('#runtimeLog').textContent=s.log||t('暂无日志');$('#downloadJobs').innerHTML=s.jobs.map(j=>`<div class="model-row" style="display:block"><div class="item-title">${esc(j.name)}</div><div class="item-sub">${esc(({downloading:t('下载中'),completed:t('已完成'),failed:t('下载失败'),cancelled:t('已取消')})[j.status])} · ${(j.received/1048576).toFixed(1)} MB${j.total?' / '+(j.total/1048576).toFixed(1)+' MB':''}</div><div class="progress"><i style="width:${j.total?Math.min(100,j.received/j.total*100):0}%"></i></div>${j.error?`<div class="error-message">${esc(j.error)}</div>`:''}${j.status==='downloading'?`<button data-cancel-job="${j.id}">${esc(t('取消'))}</button>`:''}</div>`).join('');$('#downloadJobs').querySelectorAll('[data-cancel-job]').forEach(b=>b.onclick=guarded(()=>api('runtime.cancel',b.dataset.cancelJob)));if(s.models.length!==$('#runtimeModel').options.length){const old=$('#runtimeModel').value;$('#runtimeModel').innerHTML=s.models.map(m=>`<option value="${esc(m.name)}">${esc(m.name)}</option>`).join('');$('#runtimeModel').value=old||s.config.model;$('#runtimeModels').innerHTML=modelRows(s);bindModelRows();}}
+async function pollRuntime(){const s=await api('runtime.status');const prevLoading=!!window.wasRuntimeLoading;window.runtimeState=s;window.wasRuntimeLoading=!!(s.owned&&!s.online);if(prevLoading&&s.online)notify(tr('本地模型已挂载就绪','Local model is ready'));$('#onlineDot')?.classList.toggle('online',s.online);document.querySelector('.nav-status')?.classList.toggle('online',s.online);window.runtimeModel=s.config.model.replace(/-(?:00001)-of-\d{5}\.gguf$/i,'').replace(/\.gguf$/i,'');renderLoraSelect();updateMountButton();updateRuntimeLoadBar(s);clearTimeout(window.fastRuntimePoll);if(s.owned&&!s.online)window.fastRuntimePoll=setTimeout(()=>pollRuntime().catch(()=>{}),600);if(settingsTab==='vectors')await $('#vfModel')?.syncInventory?.(s);if(settingsTab!=='models')return;if($('#memoryAvailable')&&Number.isFinite(s.freeMiB))$('#memoryAvailable').textContent=tr('系统可用内存 ','Available system memory ')+(s.freeMiB/1024).toFixed(1)+' GiB';$('#runtimeStatus').textContent=runtimeStatusLabel(s);$('#runtimeStatus').classList.toggle('online',s.online);$('#runtimeStop').disabled=!s.owned;$('#runtimeTest').disabled=!s.online;$('#runtimeLog').textContent=s.log||t('暂无日志');$('#downloadJobs').innerHTML=s.jobs.map(j=>`<div class="model-row" style="display:block"><div class="item-title">${esc(j.name)}</div><div class="item-sub">${esc(({downloading:t('下载中'),completed:t('已完成'),failed:t('下载失败'),cancelled:t('已取消')})[j.status])} · ${(j.received/1048576).toFixed(1)} MB${j.total?' / '+(j.total/1048576).toFixed(1)+' MB':''}</div><div class="progress"><i style="width:${j.total?Math.min(100,j.received/j.total*100):0}%"></i></div>${j.error?`<div class="error-message">${esc(j.error)}</div>`:''}${j.status==='downloading'?`<button data-cancel-job="${j.id}">${esc(t('取消'))}</button>`:''}</div>`).join('');$('#downloadJobs').querySelectorAll('[data-cancel-job]').forEach(b=>b.onclick=guarded(()=>api('runtime.cancel',b.dataset.cancelJob)));if(s.models.length!==$('#runtimeModel').options.length||s.models.some((m,i)=>m.name!==$('#runtimeModel').options[i]?.value)){const old=$('#runtimeModel').value;$('#runtimeModel').innerHTML=s.models.map(m=>`<option value="${esc(m.name)}">${esc(m.name)}</option>`).join('');$('#runtimeModel').value=old||s.config.model;$('#runtimeModels').innerHTML=modelRows(s);bindModelRows();}}
 function providerForm(p){form(p?t('编辑模型服务'):t('添加模型服务'),input('name',t('名称'),p?.name)+input('base',t('API 地址'),p?.base||'https://api.example.com/v1')+input('key',p?.hasKey?tr('API 密钥（留空保留现有密钥）','API Key (leave blank to keep existing)'):t('API 密钥'),'','password')+input('model',tr('模型 ID','Model ID'),p?.model)+input('contextWindow',tr('上下文窗口（tokens）','Context Window (tokens)'),state.preferences.providerContexts?.[p?.id]||8192,'number')+`<div class="field"><label class="check-line"><input type="checkbox" id="supportsReasoning" ${state.preferences.reasoningProviders?.[p?.id]?'checked':''}> ${esc(t('支持思考强度'))}</label></div><div class="setting-actions"><button type="button" id="fetchModels">${esc(t('获取模型列表'))}</button>${p?`<button type="button" id="deleteProvider" class="danger">${esc(t('删除服务'))}</button>`:''}</div><div id="providerModels" class="item-sub"></div>`,async v=>{const providerId=await api('provider.save',{...v,id:p?.id,supportsReasoning:$('#supportsReasoning').checked});await api('preferences.save',{providerContexts:{...state.preferences.providerContexts,[providerId]:Number(v.contextWindow)||8192}});await refresh();await settings('providers');});$('#fetchModels').onclick=guarded(async()=>{const button=$('#fetchModels');button.disabled=true;try{const values=Object.fromEntries(new FormData($('#dialogForm')));const models=await api('provider.models',{...values,id:p?.id});if(p){state.preferences.providerModels={...state.preferences.providerModels,[p.id]:models};await api('preferences.save',{providerModels:state.preferences.providerModels});renderModels();}$('#providerModels').innerHTML=models.length?`<select id="chooseProviderModel"><option value="">${esc(t('选择模型…'))}</option>${models.map(m=>`<option>${esc(m)}</option>`).join('')}</select>`:esc(t('未返回可用模型'));$('#chooseProviderModel')?.addEventListener('change',e=>$('#field-model').value=e.target.value);}finally{button.disabled=false;}});if(p)$('#deleteProvider').onclick=guarded(async()=>{if(!confirm(tr('删除这个模型服务？','Delete this model provider?')))return;await api('provider.delete',p.id);$('#formDialog').close();await refresh();await settings('providers');});}
-$('#newChat').onclick=guarded(()=>newChat());$('#newProject').onclick=()=>projectForm();$('#settingsBtn').onclick=guarded(()=>settings('general'));$('#archiveView').onclick=()=>{showArchive=!showArchive;projectId=null;renderSidebar();};$('#conversationMenu').onclick=e=>current&&sessionMenu(current.id,e.currentTarget);$('#collapse').onclick=()=>document.body.classList.add('collapsed');$('#expand').onclick=()=>document.body.classList.remove('collapsed');$('#prompt').oninput=()=>{resizePrompt();saveDraft();updateSend();};$('#send').onclick=guarded(send);$('#prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!state.active.includes(current?.id))guarded(send)();}};$('#modelSelect').onchange=guarded(async e=>{[modelProvider,modelName]=JSON.parse(e.target.value);closeQuickPanel();renderModels();updateVisionToggle();renderLoraSelect();updateMountButton();updateRuntimeLoadBar(window.runtimeState);updateQuickSummary();await api('preferences.save',{selectedProvider:modelProvider});if(current){await api('session.model',{id:current.id,providerId:modelProvider,model:modelName});current.provider_id=modelProvider;current.model=modelName;}updateMountButton();});$('#search').oninput=()=>{clearTimeout(window.searchTimer);window.searchTimer=setTimeout(guarded(async()=>{const query=$('#search').value.trim();searchIds=query?await api('session.search',query):null;renderSidebar();}),180);};document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='n'){e.preventDefault();guarded(newChat)();}if((e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();guarded(()=>settings('general'))();}if(e.key==='Escape'){const fullCard=document.querySelector('.html-artifact-card.is-fullscreen');if(fullCard){fullCard.classList.remove('is-fullscreen');const fb=fullCard.querySelector('[data-html-full]');if(fb)fb.textContent=t('全屏');return;}const hadPopup=!$('#menu').hidden||!$('#quickPanel').hidden;$('#menu').hidden=true;closeQuickPanel();if(!hadPopup&&!$('#formDialog')?.open&&current&&state.active.includes(current.id)){api('chat.stop',current.id).catch(()=>{});notify(t('已停止生成'));}}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#search').focus();$('#search').select();}});
+$('#newChat').onclick=guarded(()=>newChat());$('#newProject').onclick=()=>projectForm();$('#settingsBtn').onclick=guarded(()=>settings('general'));$('#archiveView').onclick=()=>{showArchive=!showArchive;projectId=null;renderSidebar();};$('#conversationMenu').onclick=e=>current&&sessionMenu(current.id,e.currentTarget);$('#collapse').onclick=()=>document.body.classList.add('collapsed');$('#expand').onclick=()=>document.body.classList.remove('collapsed');$('#prompt').oninput=()=>{resizePrompt();saveDraft();updateSend();};$('#send').onclick=guarded(send);$('#prompt').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();if(!state.active.includes(current?.id))guarded(send)();}};$('#modelSelect').onchange=guarded(async e=>{[modelProvider,modelName]=JSON.parse(e.target.value);closeQuickPanel();renderModels();renderLoraSelect();updateMountButton();updateRuntimeLoadBar(window.runtimeState);updateQuickSummary();await api('preferences.save',{selectedProvider:modelProvider});if(current){await api('session.model',{id:current.id,providerId:modelProvider,model:modelName});current.provider_id=modelProvider;current.model=modelName;}updateMountButton();});$('#search').oninput=()=>{clearTimeout(window.searchTimer);window.searchTimer=setTimeout(guarded(async()=>{const query=$('#search').value.trim();searchIds=query?await api('session.search',query):null;renderSidebar();}),180);};document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='n'){e.preventDefault();guarded(newChat)();}if((e.ctrlKey||e.metaKey)&&e.key===','){e.preventDefault();guarded(()=>settings('general'))();}if(e.key==='Escape'){const fullCard=document.querySelector('.html-artifact-card.is-fullscreen');if(fullCard){fullCard.classList.remove('is-fullscreen');const fb=fullCard.querySelector('[data-html-full]');if(fb)fb.textContent=t('全屏');return;}const hadPopup=!$('#menu').hidden||!$('#quickPanel').hidden;$('#menu').hidden=true;closeQuickPanel();if(!hadPopup&&!$('#formDialog')?.open&&current&&state.active.includes(current.id)){api('chat.stop',current.id).catch(()=>{});notify(t('已停止生成'));}}if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('#search').focus();$('#search').select();}});
 $('#appearanceBtn').onclick=guarded(()=>settings('appearance'));$('#quickSettings').onclick=openQuickPanel;
 document.querySelectorAll('[data-route]').forEach(b=>b.onclick=guarded(async()=>{if(b.dataset.route==='chat')await showChat();else await settings(b.dataset.route);}));
 document.addEventListener('pointerdown',e=>{if(!$('#quickPanel').hidden&&!$('#quickPanel').contains(e.target)&&!$('#quickSettings').contains(e.target))closeQuickPanel();});
@@ -616,44 +668,13 @@ async function switchLanguage(nextLang){
   const lang=setLang(nextLang);
   state.preferences.language=lang;
   try{await api('preferences.save',{language:lang});}catch{}
-  applyPreferences();renderSidebar();renderHeader();renderModels();renderLoraSelect();updateSend();updateMountButton();updateVisionToggle();updateWebSearchToggle();updateRuntimeLoadBar(window.runtimeState);
+  applyPreferences();renderSidebar();renderHeader();renderModels();renderLoraSelect();updateSend();updateMountButton();updateWebSearchToggle();updateRuntimeLoadBar(window.runtimeState);
   if(settingsTab==='recycle')await openRecycle();
   else if(settingsTab)await settings(settingsTab);
   else{renderMessages();if(current?.id)await renderRoleplayBar(current.id);renderApprovalInline();}
 }
 applyI18nToDom();paintIcons();bindComposer();
 guarded(async()=>{await refresh();if(state.preferences.language)setLang(state.preferences.language);else applyI18nToDom();modelProvider=state.preferences.selectedProvider||'local';applyPreferences();await pollRuntime();renderModels();const id=state.preferences.lastSession;if(!settingsSequence&&id&&state.sessions.some(s=>s.id===id))await openSession(id);else if(!settingsSequence){renderMessages();renderHeader();updateSend();}setInterval(()=>{if(!document.hidden)pollRuntime().catch(()=>{});},8000);})();
-
-
-function updateVisionToggle(){
-  const btn=$('#visionToggle'),txt=$('#visionToggleText');
-  if(!btn||!txt)return;
-  const hide=!!settingsTab||modelProvider!=='local';
-  btn.hidden=hide;
-  if(hide)return;
-  const cfg=window.runtimeState?.config||{};
-  const targetModel=(modelName&&modelName!=='local-qwen3')?modelName:(cfg.model||'');
-  const proj=cfg.visionProjectors?.[targetModel]||(targetModel===cfg.model?cfg.mmproj:'')||'';
-  if(!proj){btn.hidden=true;return;}
-  const on=!!cfg.visionEnabled&&targetModel===cfg.model;
-  btn.classList.toggle('active',on);
-  btn.disabled=state.active.includes(current?.id);
-  txt.textContent=t('视觉');btn.title=on?tr('视觉外挂已开启（点击关闭可省约 0.9 GB 内存）','Vision projector ON (click to disable and save ~0.9 GB RAM)'):tr('视觉外挂已关闭（点击开启多模态看图）','Vision projector OFF (click to enable multimodal vision)');
-}
-$('#visionToggle')?.addEventListener('click',guarded(async()=>{
-  const s=await api('runtime.status');window.runtimeState=s;
-  const targetModel=(modelName&&modelName!=='local-qwen3')?modelName:(s.config.model||'');
-  const proj=s.config.visionProjectors?.[targetModel]||(targetModel===s.config.model?s.config.mmproj:'')||'';
-  if(!proj){notify(tr('请先在「模型管理」中选择配套的 mmproj 视觉投影文件','Please select a matching mmproj file in Models first'));return settings('models');}
-  const next=!(s.config.visionEnabled&&targetModel===s.config.model);
-  const btn=$('#visionToggle');btn.disabled=true;
-  try{
-    notify(next?tr('正在加载视觉外挂（约多占 0.9 GB 内存）…','Loading vision projector (~0.9 GB RAM)…'):tr('正在卸载视觉外挂以释放内存…','Unloading vision projector to free RAM…'));
-    await api('runtime.apply',{...(targetModel?{model:targetModel}:{}),visionEnabled:next});
-    await pollRuntime();
-    notify(next?tr('视觉外挂已开启','Vision projector enabled'):tr('视觉外挂已关闭（纯文本省内存模式）','Vision projector disabled (text-only low-RAM mode)'));
-  }finally{btn.disabled=false;updateVisionToggle();}
-}));
 
 
 function updateMountButton(){
@@ -666,7 +687,12 @@ function updateMountButton(){
   if(!isLocal||isLoading){btn.hidden=true;return;}
   btn.hidden=false;
   btn.disabled=!!state.active.length;
-  if(alreadyOnline&&s?.owned){
+  if(alreadyOnline&&s.sleeping){
+    btn.dataset.mode='wake';
+    btn.textContent=tr('唤醒','Wake');
+    btn.title=tr('模型已休眠，下一条消息会自动唤醒','Model asleep. Your next message wakes it automatically.');
+    btn.classList.remove('is-unload');
+  }else if(alreadyOnline&&s?.owned){
     btn.dataset.mode='unload';
     btn.textContent=t('卸载');
     btn.title=tr('卸载后台本地模型以立即释放内存','Unload local model to free RAM immediately');
@@ -685,7 +711,11 @@ $('#mountModelBtn')?.addEventListener('click',guarded(async()=>{
   const mode=btn.dataset.mode||'mount';
   btn.disabled=true;
   try{
-    if(mode==='unload'){
+    if(mode==='wake'){
+      notify(tr('正在唤醒模型…','Waking model…'));
+      await api('runtime.wake');
+      await pollRuntime();
+    }else if(mode==='unload'){
       notify(tr('正在卸载后台本地模型并释放内存…','Unloading local model and freeing RAM…'));
       await api('runtime.stop');
       await pollRuntime();

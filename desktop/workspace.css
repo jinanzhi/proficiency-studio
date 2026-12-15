@@ -28,7 +28,7 @@
   --font-serif: 'Newsreader', 'Georgia', 'Source Han Serif SC', 'Songti SC', 'Microsoft YaHei UI', serif;
   --font-mono: 'JetBrains Mono', 'Cascadia Code', 'Consolas', monospace;
   --shadow-canvas: 0 2px 18px rgba(24, 22, 18, 0.055), 0 0 0 1px color-mix(in srgb, var(--border) 82%, transparent);
-  --shadow-card: 0 4px 20px rgba(24, 22, 18, 0.05), 0 1px 3px rgba(24, 22, 18, 0.03);
+  --shadow-card: 0 8px 26px rgba(24,22,18,.05), 0 1px 3px rgba(24,22,18,.04);
   --shadow-float: 0 18px 46px rgba(18, 16, 12, 0.14), 0 3px 10px rgba(18, 16, 12, 0.06);
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
 
@@ -136,7 +136,7 @@ button.primary {
 button.primary:hover:not(:disabled) {
   background: var(--accent);
   border-color: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink);
 }
 button.danger {
   color: #d6554b;
@@ -164,7 +164,7 @@ input:focus, textarea:focus, select:focus {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
 }
 input::placeholder, textarea::placeholder {
-  color: var(--faint);
+  color: var(--muted);
 }
 
 kbd {
@@ -258,7 +258,7 @@ kbd {
   flex-shrink: 0;
   filter: drop-shadow(0 2px 5px rgba(0, 0, 0, 0.12));
 }
-.brand-mark svg {
+.brand-mark img {
   width: 25px;
   height: 25px;
   display: block;
@@ -350,7 +350,7 @@ kbd {
   background: transparent;
   padding: 2px 4px;
   border-radius: 6px;
-  color: var(--faint);
+  color: var(--muted);
   font-size: inherit;
   font-weight: 500;
   display: inline-flex;
@@ -542,7 +542,7 @@ kbd {
 }
 .empty-side {
   font-size: calc(11px * var(--ui-scale));
-  color: var(--faint);
+  color: var(--muted);
   padding: 6px 10px;
 }
 :root[data-density="compact"] .nav-row {
@@ -767,7 +767,7 @@ kbd {
   margin: 0 auto 16px;
   filter: drop-shadow(0 8px 20px rgba(0, 0, 0, 0.12));
 }
-.welcome-symbol svg {
+.welcome-symbol img {
   width: 52px;
   height: 52px;
   display: block;
@@ -1181,8 +1181,12 @@ kbd {
 .composer-right {
   flex: 0 0 auto;
 }
-@media (max-width: 820px) {
-  .composer-footer { flex-wrap: wrap; }
+.composer {container-type:inline-size}
+@container (max-width: 690px) {
+  .composer-footer {flex-wrap:wrap;gap:6px}
+  .composer-left {flex:1 1 100%;flex-wrap:wrap}
+  .composer-right {margin-left:auto;max-width:100%;flex-wrap:wrap;justify-content:flex-end}
+  .composer-left .composer-model-pill {flex:1 1 120px;max-width:none}
 }
 .composer-lora-btn {
   max-width: 152px;
@@ -1311,13 +1315,14 @@ kbd {
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
 }
 #send svg {
+  pointer-events: none;
   width: 16px;
   height: 16px;
   stroke-width: 2.3;
 }
 #send:hover:not(:disabled) {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink);
   box-shadow: 0 3px 10px color-mix(in srgb, var(--accent) 30%, transparent);
 }
 #send:disabled {
@@ -1573,14 +1578,14 @@ body.is-maximized #main {
   padding: 0 10px;
   border: 1px solid color-mix(in srgb, var(--accent) 42%, transparent);
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--tint-ink);
   font-size: calc(11.5px * var(--ui-scale));
   font-weight: 500;
   flex-shrink: 0;
 }
 .mount-btn:hover:not(:disabled) {
   background: var(--accent);
-  color: #ffffff;
+  color: var(--accent-ink);
   border-color: var(--accent);
 }
 
