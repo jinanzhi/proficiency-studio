@@ -567,3 +567,50 @@ test('preview uses complete base and refinement pairs without consuming the orig
   }
   assert.equal(names.size,2);
 });
+
+test('baseline generation uses bare questions, resumes once and never overwrites answers.json',async t=>{
+  const {rt,model,root}=fixture(t);
+  const reader=require('./arc-profile.cjs'),cal=require('./vector-calibration.cjs');
+  const original=cal.runner,oldInspect=reader.inspect,id=require.resolve('./vector-workshop.cjs');
+  reader.inspect=()=>({hasChatTemplate:true,meta:{'general.architecture':'demo','demo.embedding_length':4,'demo.block_count':4}});
+  delete require.cache[id];
+  const lab=require(id);
+  reader.inspect=oldInspect;
+  t.after(()=>{cal.runner=original;delete require.cache[id];});
+  const prompts=lab.presets(),calls=[];
+  let pause=true;
+  cal.runner=(forge,p,cwd,signal)=>({
+    progress:fields=>Object.assign(forge.state,fields),
+    server:async(sign,fn)=>fn(),
+    post:async(route,body)=>{
+      assert.equal(route,'/v1/chat/completions');
+      assert.equal(body.messages.length,1);
+      const [msg]=body.messages;
+      assert.equal(msg.role,'user');
+      assert.equal(body.cache_prompt,false);
+      if(msg.content!=='17 × 13 = ?'){
+        if(pause&&calls.length===1){pause=false;forge.cancel();signal.throwIfAborted();}
+        calls.push(msg.content);
+      }
+      return {choices:[{finish_reason:'stop',message:{content:'Answer '+calls.length}}]};
+    }
+  });
+  const first=new lab.Forge(rt),req={model,baseline:true};
+  const file=path.join(root,'data','answers.json');
+  first.auto(req);await first.finished;
+  assert.equal(first.status().phase,'cancelled');
+  assert.equal(fs.existsSync(file),false);
+  assert.deepEqual(first.batches(),[]);
+  const [job]=first.pending();
+  assert.equal(job.baseline,true);assert.equal(job.done,1);
+  const next=new lab.Forge(rt);
+  next.auto({resume:job.id});await next.finished;
+  assert.equal(next.status().phase,'complete');
+  assert.deepEqual(calls,prompts);
+  assert.equal(lab.baselineCount(rt),prompts.length);
+  assert.deepEqual(next.pending(),[]);
+  assert.equal(lab.corpusPlan(rt,{collect:true,direction:'Warm',count:8}).originals.length,8);
+  const originalFile=fs.readFileSync(file);
+  assert.throws(()=>next.auto(req),/answers.json/);
+  assert.deepEqual(fs.readFileSync(file),originalFile);
+});

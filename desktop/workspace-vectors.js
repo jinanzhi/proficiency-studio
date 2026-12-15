@@ -31,7 +31,7 @@ function persistForgeDraft(){
   }catch{ /* A restricted window still keeps in-memory drafts. */ }
 }
 async function renderVectors(sequence,selectedModel){
-  const [status,presetCount]=await Promise.all([api('runtime.status'),api('vectors.presetCount')]);
+  let [status,presetCount]=await Promise.all([api('runtime.status'),api('vectors.presetCount')]);
   if(sequence!==settingsSequence)return;
   const live=()=>sequence===settingsSequence&&settingsTab==='vectors',t=tr;
   const names=s=>s.vectorModels??s.models.map(m=>m.name);
@@ -65,13 +65,19 @@ async function renderVectors(sequence,selectedModel){
         </section>
         <div id="vfMaker">
           <section data-pane="create" id="vfAutoPanel" hidden>
+            <label>${t('生成模型','Response model')}<select id="vfAuthor"></select></label>
+            <div class="vf-bar">
+              <div><strong>${t('① 原回复底稿','① Original replies')}</strong>
+              <div class="item-sub" id="vfBaselineInfo"></div></div>
+              <button id="vfBaseline" type="button">${t('生成底稿','Generate replies')}</button>
+            </div>
+            <strong>${t('② 按方向改写','② Rewrite in a chosen style')}</strong>
             <div class="vf-files">
               <label>${t('语料名称 · 可选','Corpus name · optional')}<input id="vfName" maxlength="64" placeholder="${t('默认使用改写方向','Defaults to the direction')}"></label>
               <label>${t('原回复 · 分层抽取','Original replies · stratified sampling')}<select id="vfCount"><option value="8">${t('8 题 · 试跑','8 · trial')}</option><option value="40">${t('40 题','40 prompts')}</option><option value="80" selected>${t('80 题','80 prompts')}</option><option value="${presetCount}">${t(presetCount+' 题 · 全部打乱',presetCount+' · Shuffle all')}</option><option value="file">${t('自选 JSON · 问题与原回复','Custom JSON · questions and original replies')}</option></select></label>
             </div>
             <input type="file" hidden id="vfQuestions" accept=".json,application/json">
             <div class="item-sub" id="vfPreviousFile"></div>
-            <label>${t('语料生成模型','Response model')}<select id="vfAuthor"></select></label>
             <label>${t('改写方向','Rewrite direction')}<textarea id="vfPlus" rows="3" maxlength="500" placeholder="${t('例如 语气自然亲切，主动表达关心','e.g. Use a warm, caring tone')}"></textarea></label>
             <p class="item-sub">${t('每题使用已有原回复，只生成改写版。向右增强，向左反向。','Rewrite each original once. Move right to strengthen the style or left to reverse it.')}</p>
             <div class="vf-actions"><button id="vfBuild" class="primary">${t('制作语料','Build corpus')}</button><button id="vfClear">${t('清空草稿','Clear draft')}</button></div>
@@ -185,11 +191,32 @@ async function renderVectors(sequence,selectedModel){
       t('已选文件 ','Selected file ')+previousFile.replaceAll('\\','/').split('/').pop():'';
   };
   const sourceCount=$('#vfCount');
-  for(const option of [...sourceCount.options]){
-    if(option.value!=='file'&&(!presetCount||Number(option.value)>presetCount))option.remove();
+  const baselineButton=$('#vfBaseline');
+  function setBaseline(count){
+    presetCount=count;
+    $('#vfBaselineInfo').textContent=count?t('已有 '+count+' 条原回复，可重复使用。',count+' original replies ready to reuse.'):
+      t('用内置题库逐题生成原回复，或在下方自选 JSON。','Answer the bundled questions once, or select your own JSON below.');
+    baselineButton.hidden=count>0;
+    const fileOption=sourceCount.querySelector('option[value="file"]');
+    sourceCount.replaceChildren();
+    for(const n of new Set([8,40,80,count])){
+      if(n<1||n>count)continue;
+      const text=n===count?t(n+' 题 · 全部打乱',n+' · Shuffle all'):n===8?t('8 题 · 试跑','8 · trial'):t(n+' 题',n+' prompts');
+      sourceCount.add(new Option(text,String(n),n===Math.min(80,count),n===Math.min(80,count)));
+    }
+    sourceCount.add(fileOption);
+    sourceCount.value=count?String(Math.min(80,count)):'file';
+    sourceCount.onchange();
   }
-  if(!presetCount)sourceCount.value='file';
-  sourceCount.onchange();
+  setBaseline(presetCount);
+  baselineButton.onclick=guarded(async()=>{
+    if(baselineButton.disabled)return;
+    baselineButton.disabled=true;
+    try{
+      const job=await api('vectors.start',{auto:true,baseline:true,model:author.value});
+      if(live())await watch(job);
+    }finally{if(live())buttons();}
+  });
   async function batches(prefer){
     const list=await api('vectors.batches');
     if(!live())return;
@@ -281,6 +308,7 @@ async function renderVectors(sequence,selectedModel){
     libraryState();
     $('#vfAuto').disabled=deleting||unloading||!available||!valid||phase==='running'||!batch.value;
     build.disabled=unloading||!valid||!author.value||phase==='running';
+    baselineButton.disabled=build.disabled;
     $('#vfMaker').hidden=!valid;
     imp.disabled=!valid;
     remount.hidden=!remounting&&(!owned||!model||mounted!==model);
@@ -563,7 +591,7 @@ async function renderVectors(sequence,selectedModel){
       const line=document.createElement('div');
       line.className='vf-task';
       const caption=document.createElement('span');
-      caption.textContent=[j.append?t('追加题目','Add questions'):j.collect?t('语料','Corpus'):t('向量','Vector'),j.name,short(j.model),
+      caption.textContent=[j.baseline?t('底稿','Original replies'):j.append?t('追加题目','Add questions'):j.collect?t('语料','Corpus'):t('向量','Vector'),j.name,short(j.model),
         j.done+'/'+j.total+t(' 题已处理',' processed')].filter(Boolean).join(' · ');
       const resume=document.createElement('button'),discard=document.createElement('button');
       resume.textContent=t('继续','Resume');discard.textContent=t('删除进度','Discard');
@@ -594,7 +622,7 @@ async function renderVectors(sequence,selectedModel){
         });
         line.append(preview);
       }
-      if(j.collect&&j.done){
+      if(j.collect&&!j.baseline&&j.done){
         const snapshot=document.createElement('button');
         snapshot.textContent=t('保存已完成配对','Save completed pairs');
         snapshot.disabled=phase==='running';
@@ -620,13 +648,13 @@ async function renderVectors(sequence,selectedModel){
       progress.max=job.total;progress.value=job.done;
       if(prev!=='running'){$('#vfStatus').hidden=false;progress.scrollIntoView({block:'nearest'});}
     }
-    const stage={probe:t('检测支持的模式','Checking modes'),ready:t('准备就绪','Ready'),validate:t('检查配对','Checking pairs'),store:t('保存语料','Saving corpus'),encode:t('套用目标模板','Target template'),neutral:t('原问题思考','Neutral thinking'),loading:t('加载底座','Loading'),draft:t('首稿','Draft'),rewrite:t('改写回复','Rewrite'),extract:t('提取向量','Extracting vector')}[job.stage];
+    const stage={baseline:t('生成原回复','Generating original replies'),probe:t('检测支持的模式','Checking modes'),ready:t('准备就绪','Ready'),validate:t('检查配对','Checking pairs'),store:t('保存语料','Saving corpus'),encode:t('套用目标模板','Target template'),neutral:t('原问题思考','Neutral thinking'),loading:t('加载底座','Loading'),draft:t('首稿','Draft'),rewrite:t('改写回复','Rewrite'),extract:t('提取向量','Extracting vector')}[job.stage];
     const mode=job.collect&&job.stage!=='probe'?(job.captureMode==='thinking'?t('思考','Thinking'):''):typeof job.thinking==='boolean'?(job.thinking?t('思考','Thinking'):t('直答','Direct')):'';
     const failure={16:t('无法保存或读取进度，请检查磁盘','Could not read or save progress. Check disk space.'),10:t('临时引擎启动失败','Temporary engine failed'),11:t('本地请求失败','Local request failed'),12:t('模型模板未能保留完整上下文','Template lost required context'),13:t('模型未按所选模式回答，请检查模式或模板','Model response did not match the mode. Check the mode or template.'),17:t('未检测到可用模式，请检查模型输出和对话模板','No mode verified. Check model output and chat template.'),14:t('有效样本不足，两个顺序都需有合格回答。检查截断、重复或长度差。','Both orders need valid pairs. Check length, truncation and duplicates.'),15:t('本批过大，请拆分','Split the batch'),3:t('加载模型失败','Load failed'),6:t('超出 4096 token 上限','Exceeded 4096 tokens'),7:t('未能采集完整层输出','Incomplete layer outputs'),8:t('方向无效','Degenerate direction'),9:t('无法保存，请检查重名与文件格式','Save failed. Check name and format.')}[job.code];
-    const msg={idle:'',running:[job.preview?t('提取试用向量','Extracting preview'):job.append?t('追加题目','Adding questions'):job.collect?t('制作语料','Corpus'):t('炼制向量','Vector'),stage,mode,job.attempt>1?t('第 '+job.attempt+'/3 次','Attempt '+job.attempt+'/3'):'',job.done+' / '+job.total].filter(Boolean).join(' · '),complete:job.preview?t('试用版已入库，原任务可继续','Preview saved. Original job can resume.'):job.collect?t('语料已保存 · '+job.pairs+' 对','Saved '+job.pairs+' pairs'):t('向量已入库','Vector saved'),failed:failure||t('任务失败','Job failed'),cancelled:job.collect&&job.pairs?t('已暂停 · 语料库有 '+job.pairs+' 对，可直接炼制','Paused · '+job.pairs+' pairs available for training'):t('已暂停，进度已保存','Paused and saved')}[phase];
+    const msg={idle:'',running:[job.baseline?t('底稿','Baseline'):job.preview?t('提取试用向量','Extracting preview'):job.append?t('追加题目','Adding questions'):job.collect?t('制作语料','Corpus'):t('炼制向量','Vector'),stage,mode,job.attempt>1?t('第 '+job.attempt+'/3 次','Attempt '+job.attempt+'/3'):'',job.done+' / '+job.total].filter(Boolean).join(' · '),complete:job.baseline?t('底稿已保存 · '+job.answers+' 条','Saved '+job.answers+' original replies'):job.preview?t('试用版已入库，原任务可继续','Preview saved. Original job can resume.'):job.collect?t('语料已保存 · '+job.pairs+' 对','Saved '+job.pairs+' pairs'):t('向量已入库','Vector saved'),failed:job.baseline&&job.code===14?t('未生成有效原回复','No valid original replies'):failure||t('任务失败','Job failed'),cancelled:job.collect&&job.pairs?t('已暂停 · 语料库有 '+job.pairs+' 对，可直接炼制','Paused · '+job.pairs+' pairs available for training'):t('已暂停，进度已保存','Paused and saved')}[phase];
     const statusBox=$('#vfStatus');
     statusBox.hidden=!job.name&&available;
-    $('#vfJobName').textContent=job.name||t('向量工具未安装','Extractor missing');
+    $('#vfJobName').textContent=job.baseline?t('原回复底稿','Original replies'):job.name||t('向量工具未安装','Extractor missing');
     $('#vfJobName').title=job.model||'';
     const base=$('#vfJobModel');
     base.hidden=!job.model;
@@ -639,7 +667,11 @@ async function renderVectors(sequence,selectedModel){
     $('#vfJob').textContent=job.name?[msg,reasons,fallback,job.skipped?t('过滤 '+job.skipped+' 组','Filtered '+job.skipped+' groups'):''].filter(Boolean).join(' · '):t('仍可制作语料','Corpus generation is available.');
     const submitted=forgeDraft?.submitted===(job.collect?'collect':'vector')&&
       (job.collect?forgeDraft.values.vfName:forgeDraft.values.vfVectorName)?.trim()===job.name;
-    if((phase==='complete'||(job.collect&&job.pairs&&['cancelled','failed'].includes(phase)))&&(prev==='running'||(!prev&&submitted))){
+    if(job.baseline&&phase==='complete'&&prev==='running'){
+      setBaseline(job.answers);
+      previousFile='';questions.value='';remember();
+    }
+    if(!job.baseline&&(phase==='complete'||(job.collect&&job.pairs&&['cancelled','failed'].includes(phase)))&&(prev==='running'||(!prev&&submitted))){
       if(job.collect){
         await batches(job.name);
         if(!live())return;

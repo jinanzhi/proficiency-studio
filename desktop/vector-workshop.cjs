@@ -337,6 +337,29 @@ function baselineRows(file,previous=[]){
   }
   return originals;
 }
+function baselinePlan(rt){
+  if(fs.lstatSync(path.join(rt.root,'data','answers.json'),{throwIfNoEntry:false}))
+    throw Error('底稿已存在，请先移走原文件 / Move the existing answers.json first');
+  const prompts=[...new Map(presets().map(q=>[questionKey(q),q])).values()];
+  if(!prompts.length||prompts.length>512)throw Error('底稿需要 1–512 题 / Expected 1–512 questions');
+  return {collect:true,baseline:true,prompts};
+}
+function publishBaseline(rt,model,samples){
+  const file=path.join(rt.root,'data','answers.json');
+  const body=JSON.stringify({model,samples},null,2);
+  if(Buffer.byteLength(body)>48*1024*1024)throw Error('Baseline too large');
+  // Reserve the name exclusively even if another file appeared during generation.
+  const fd=fs.openSync(file,'wx',0o600);
+  let complete=false;
+  try{
+    fs.writeFileSync(fd,body);
+    fs.fsyncSync(fd);
+    complete=true;
+  }finally{
+    fs.closeSync(fd);
+    if(!complete)fs.rmSync(file,{force:true});
+  }
+}
 function baselineCount(rt){
   try{return baselineRows(path.join(rt.root,'data','answers.json')).size;}catch{return 0;}
 }
@@ -452,7 +475,7 @@ class Forge {
   snapshot(id){
     if(this.controller||this.child)throw Error('任务正在运行 / Job running');
     const run=checkpoints.open(this.rt,id);
-    if(!run.plan.collect)throw Error('Invalid corpus job');
+    if(!run.plan.collect||run.plan.baseline)throw Error('Invalid corpus job');
     const io={};
     checkpoints.attach(run,io);
     return saveProgress(this.rt,run,io);
@@ -493,7 +516,7 @@ class Forge {
     const loaded=this.rt.loadedBase;
     if(this.rt.child&&(loaded?.child!==this.rt.child||loaded.source!==p.source))
       throw Error('已挂载其他模型，请先卸载 / Unload the other model first');
-    let name=label(run?.name??req.name);
+    let name=label(run?.name??(req.baseline?'answers':req.name));
     const preview=req.preview===true;
     let rows;
     if(preview){
@@ -504,10 +527,10 @@ class Forge {
       for(let i=2;fs.existsSync(path.join(p.dir,name+'.gguf'));i++)name=prefix+' '+i;
     }
     const {calibrate,runner}=require('./vector-calibration.cjs');
-    const plan=run?.plan??corpusPlan(this.rt,req);
-    if(!run&&this.pending().some(j=>j.name===name&&j.collect===!!plan.collect&&(j.collect||j.model===p.model)))
+    const plan=run?.plan??(req.baseline?baselinePlan(this.rt):corpusPlan(this.rt,req));
+    if(!run&&this.pending().some(j=>!!j.baseline===!!plan.baseline&&j.name===name&&j.collect===!!plan.collect&&(j.collect||j.model===p.model)))
       throw Error('有同名进度，请继续或删除进度 / Resume or discard the existing job');
-    const exists=plan.collect&&fs.existsSync(path.join(corpusDir(this.rt),name+'.json'));
+    const exists=plan.collect&&!plan.baseline&&fs.existsSync(path.join(corpusDir(this.rt),name+'.json'));
     if(plan.append&&!exists)throw Error('原语料已移除 / Original corpus removed');
     if(plan.collect?exists&&!plan.append&&(!run||readBatch(this.rt,name).partialRun!==run.id):fs.existsSync(path.join(p.dir,name+'.gguf')))
       throw Error('名称已存在 / Name already exists');
@@ -523,12 +546,15 @@ class Forge {
       this.activeId=run.id;
     }catch(e){fs.rmdirSync(cwd);throw e;}
     this.controller=controller;
-    this.state={phase:'running',model:p.model,library:p.parts.join(' / '),name,collect:!!plan.collect,append:!!plan.append,total:1,done:0,stage:'loading'};
+    this.state={phase:'running',model:p.model,library:p.parts.join(' / '),name,baseline:!!plan.baseline,collect:!!plan.collect,append:!!plan.append,total:1,done:0,stage:'loading'};
     if(preview)Object.assign(this.state,{preview:true,stage:'extract',total:rows.length/2});
     const task=preview?io.extract(rows,'final',done=>{this.state.done=done;}):calibrate(plan,p.model,io);
     this.finished=task.then(samples=>{
       controller.signal.throwIfAborted();
-      if(plan.collect){
+      if(plan.baseline){
+        try{publishBaseline(this.rt,p.model,samples);}catch{throw Object.assign(Error('Baseline save failed'),{stageCode:16});}
+        this.state.answers=samples.length;
+      }else if(plan.collect){
         this.state.pairs=storeBatch(this.rt,name,p.model,plan,samples,run.id);
       }else{
         publish(p,name,path.join(cwd,'final.gguf'));
@@ -540,7 +566,7 @@ class Forge {
     }).catch(e=>{
       this.state.phase=controller.signal.aborted?'cancelled':'failed';
       this.state.code=e.stageCode||11;
-      if(plan.collect){
+      if(plan.collect&&!plan.baseline){
         try{this.state.pairs=saveProgress(this.rt,run,io);}
         catch{this.state.phase='failed';this.state.code=16;}
       }

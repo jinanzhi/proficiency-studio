@@ -142,7 +142,42 @@ async function detectModes(io,model,collect){
   io.commit?.('modes',modes);
   return modes;
 }
+async function generateBaseline({prompts},model,io){
+  const samples=[];
+  let skipped=0;
+  const processQuestions=async()=>{
+    const [thinking]=await detectModes(io,model,true);
+    for(const [i,question] of prompts.entries()){
+      const key='q-'+i;
+      let record=io.load(key);
+      if(!record){
+        for(let attempt=1;attempt<=3;attempt++){
+          io.progress({stage:'baseline',thinking,attempt,done:i,total:prompts.length,skipped});
+          try{
+            const reply=await answer(io.post,model,thinking,[{role:'user',content:question}],true);
+            if(reply.content.length>50000)fault(14,'length');
+            record={answer:reply.content};
+            break;
+          }catch(e){
+            if(e.stageCode!==14)throw e;
+            if(attempt===3)record={skipped:true};
+          }
+        }
+        io.commit(key,record);
+      }
+      if(record.skipped)skipped++;
+      else if(typeof record.answer==='string'&&record.answer.trim())samples.push({question,answer:record.answer});
+      else fault(16);
+    }
+  };
+  if(prompts.every((_,i)=>io.load('q-'+i)))await processQuestions();
+  else await io.server(0,processQuestions);
+  if(!samples.length)fault(14);
+  io.progress({stage:'store',skipped,done:prompts.length,total:prompts.length});
+  return samples;
+}
 async function calibrate(plan,model,io){
+  if(plan.baseline)return generateBaseline(plan,model,io);
   const {styles,prompts,lengthAxis}=plan;
   const {samples,collect}=plan;
   const items=[],reasons={};

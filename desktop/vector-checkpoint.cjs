@@ -58,7 +58,7 @@ function pending(rt){
       const dir=location(rt,id),{name,model,plan}=metadata(dir);
       const files=fs.readdirSync(dir);
       const done=files.filter(f=>/^q-\d+\.json$/.test(f)).length;
-      jobs.push({id,name,model,collect:!!plan.collect,append:!!plan.append,done,total:plan.prompts.length});
+      jobs.push({id,name,model,...(plan.baseline?{baseline:true}:{}),collect:!!plan.collect,append:!!plan.append,done,total:plan.prompts.length});
     }catch{/* Preserve unreadable user data. */}
   }
   return jobs;
