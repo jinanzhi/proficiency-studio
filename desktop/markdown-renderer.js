@@ -157,6 +157,30 @@ function prepareHtmlPreviewSrcdoc(rawHtml){
   if(/<\/html>/i.test(src))return src.replace(/<\/html>/i,fitSnippet+'</html>');
   return src+fitSnippet;
 }
+// Normalize local Markdown before rendering or saving. Never interpret code examples as files.
+function normalizeLocalCards(text,exists){
+  const seen=new Set();
+  const links=/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\r\n]+`|\[tool-file:([^|\]\r\n]+)\|([^\]\r\n]+)\]|(!?)\[([^\]\r\n]*)\]\(\s*<?((?:local-file:\/\/|file:\/\/|tool-file:|[a-z]:[\\/])(?:[^()<>\r\n]|\([^()\r\n]*\))*)>?\s*\)/gi;
+  return String(text||'').replace(links,(match,tag,name,bang,label,href)=>{
+    if(!tag&&!href)return match;
+    let full=(tag||href).trim().replace(/^(?:local-file:\/\/|file:\/\/|tool-file:)/i,'');
+    try{full=decodeURIComponent(full);}catch{}
+    full=full.replace(/^\/(?=[a-z]:[\\/])/i,'');
+    if(/[\x00-\x1f]/.test(full)||!/^(?:[a-z]:[\\/]|\/(?!\/))/i.test(full))return match;
+    const win=/^[a-z]:/i.test(full);
+    if(win)full=full.replace(/[\\/]+/g,'\\');
+    const key=win?full.toLowerCase():full;
+    if(seen.has(key))return '';
+    if(exists&&!exists(full))return tag||/^(local-file|tool-file|file):/i.test(href)?'':match;
+    seen.add(key);
+    const enc=encodeURIComponent(full).replace(/\(/g,'%28').replace(/\)/g,'%29');
+    const title=(name||label||full.split(/[\\/]/).pop()).replace(/\]/g,'');
+    if(/\.(?:png|jpe?g|gif|webp|bmp|avif)$/i.test(full))return '!['+title+'](local-file://'+enc+')';
+    return '[tool-file:'+enc+'|'+title+']';
+  });
+}
+if(typeof module!=='undefined'&&module.exports)module.exports={normalizeLocalCards};
+
 function _markdownFull(text){
   const blocks=[];
   const pushSvgCard=(svgCode)=>{
@@ -240,6 +264,7 @@ function _markdownFull(text){
       return pushSvgCard(partial+'</svg>');
     });
   }
+  raw=normalizeLocalCards(raw);
   const shownFiles=new Set();
   const pushFileCard=(full,name)=>{
     const i=blocks.length,cleanPath=String(full||'').replace(/^file:\/\/\/*/i,'');
@@ -263,7 +288,7 @@ function _markdownFull(text){
   };
   raw=raw.replace(/!\[([^\]]*)\]\((?:local-file:\/\/|file:\/\/\/)([^)]+)\)/g,(_,alt,enc)=>{
     const i=blocks.length;let full=enc;try{full=decodeURIComponent(enc);}catch{}
-    const src='file:///'+full.replace(/\\/g,'/').replace(/^\/+/,'');
+    const src='file:///'+full.replace(/\\/g,'/').replace(/^\/+/,'').split('/').map((s,i)=>!i&&/^[a-z]:$/i.test(s)?s:encodeURIComponent(s)).join('/');
     blocks.push(`<div class="tool-image-card"><img src="${esc(src)}" alt="${esc(alt||t("生成图片"))}" data-preview-local="${esc(full)}"><div class="tool-file-actions"><button type="button" data-image-meta="${esc(full)}">${esc(t("生成参数"))}</button>${/(?:^|[\\/])sd_[^\\/]+\.png$/i.test(full)?`<button type="button" data-refine-image="${esc(full)}">${esc(t("高清精修"))}</button>`:''}<button type="button" data-save-file="${esc(full)}">${esc(t("另存为"))}</button><button type="button" data-open-folder="${esc(full)}">${esc(t("打开所在文件夹"))}</button></div></div>`);
     return `\n\n@@BLOCK${i}@@\n\n`;
   });
@@ -381,7 +406,7 @@ function _findSafeSplitPoint(text) {
 }
 
 function markdown(text) {
-  const raw = String(text || '');
+  const raw = normalizeLocalCards(text);
   if (!raw) return '';
   const langKey = (typeof getLang === 'function' ? getLang() : 'zh-CN') + '\0' + raw;
   const hit = _mdLruCache.get(langKey);

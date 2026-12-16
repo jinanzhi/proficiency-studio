@@ -693,3 +693,24 @@ test('local delivery explains automatic cards and shows one JSON card per file p
     assert.ok(html.includes('data-open-file')&&html.includes('data-save-file'));
   }
 });
+
+test('Windows Markdown paths render directly and deduplicate across automatic and streamed cards',()=>{
+  const c={t:x=>x,esc:x=>x,icon:()=>''};
+  require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'markdown-renderer.js'),'utf8'),c);
+  const file='Z:\\示例 文件\\_images\\sd_1 (2)#1.png';
+  const direct='![preview]('+file+')';
+  const auto='![auto](local-file://'+encodeURIComponent(file)+')';
+  const uri='[image](file:///'+file.replace(/\\/g,'/').toLowerCase()+')';
+  for(const text of [direct,uri,auto+'\n'+direct,direct+'\n'+auto,auto+'\n\n'+'long message\n\n'.repeat(300)+uri]){
+    const html=c.markdown(text);
+    assert.equal(html.match(/tool-image-card/g)?.length,1);
+    assert.ok(html.includes('data-preview-local=')&&html.includes('data-refine-image='));
+    assert.ok(html.includes('file:///Z:/')||html.includes('file:///z:/'));
+    assert.ok(html.includes('%23')&&!html.includes('!['));
+  }
+  assert.equal(c.markdown(direct+direct.replace('Z:','Y:')).match(/tool-image-card/g).length,2);
+  assert.equal(c.markdown('[report](Z:\\示例\\output.pdf)').match(/tool-file-card/g).length,1);
+  assert.equal(c.normalizeLocalCards(direct+'\n'+auto,x=>x===file).split('local-file://').length,2);
+  assert.equal(c.normalizeLocalCards('~~~\n'+direct+'\n~~~'),'~~~\n'+direct+'\n~~~');
+  assert.equal(c.normalizeLocalCards('![remote](https://example.org/photo.png)'),'![remote](https://example.org/photo.png)');
+});

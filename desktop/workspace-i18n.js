@@ -310,7 +310,6 @@ const EN_DICT={
   '导入 LoRA':'Import LoRA',
   '不使用 LoRA':'No LoRA',
   '存在惩罚 · Presence Penalty':'Presence Penalty',
-  '默认 0，不再暗中注入；Qwen4 建议保持 0 防跨语种串词':'Defaults to 0 (no hidden injection); keep at 0 for Qwen4 to avoid cross-language bleed',
   '控制向量（Control Vector）':'Control Vector',
   '启用或停用当前模型的控制向量':'Enable or disable the control vector for this model',
   '导入控制向量':'Import Control Vector',

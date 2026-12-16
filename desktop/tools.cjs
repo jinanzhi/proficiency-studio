@@ -153,7 +153,7 @@ function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
   }
   const caps=hasPy?detectCreativeCapabilities(root):{godot:false,blender:false,forma:false,design:false};
   if(hasPy){
-    defs.push({type:'function',function:{name:'run_python',description:'运行 Python 3 脚本与内置套件（使用套件前先读取对应 get_tool_guide；只能按返回的真实接口写代码，不猜函数名）；多文件工程用 edit_file 分模块落盘，产物存当前目录自动展示。',parameters:{type:'object',properties:{code:{type:'string'},workdir:{type:'string'}},required:['code']}}});
+    defs.push({type:'function',function:{name:'run_python',description:'执行 Python。成品保存到当前目录自动展示。',parameters:{type:'object',properties:{code:{type:'string'},workdir:{type:'string'}},required:['code']}}});
   }
   if(isToolEnabled(builtinTools,'attachment_reader')){
     defs.push({type:'function',function:{name:'list_attachments',description:'列出当前会话附件目录与分段。',parameters:{type:'object',properties:{}}}});
@@ -180,9 +180,9 @@ function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
   }
   const hasSvg=isToolEnabled(builtinTools,'render_svg');
   if(hasImg||hasPy||hasAgent||hasPlugins||isToolEnabled(builtinTools,'desktop_automation')){
-    const topics=[...(isToolEnabled(builtinTools,'desktop_automation')?['browser',...(process.platform==='win32'?['desktop']:[])]:[]),...(hasImg?['sd_paint']:[]),...(hasPy?['office','chart','audio','svg_rig',...(caps.design?['design']:[]),...(caps.blender?['blender']:[]),...(caps.forma?['cad_3d']:[]),...(caps.godot?['godot']:[])]:[]),...(hasSvg?['web_animation']:[]),...(hasAgent?['local_skills']:[]),...(hasPlugins?['plugins']:[])];
-    const hintParts=[...(hasImg?['sd_paint']:[]),...(hasPy?['office','chart','audio',...(caps.design?['design[D2·Typst·矢量化]']:[]),...(caps.blender?['blender[写实3D·角色/材质/动画]']:[]),...(caps.forma?['cad_3d[参数化硬表面3D·机械/道具/stl/glb]']:[]),...(caps.godot?['godot[原生2D/3D游戏]']:[])]:[]),...(hasSvg?['web_animation[网页与多文件前端]']:[])];
-    defs.push({type:'function',function:{name:'get_tool_guide',description:`使用套件前必读：先调用本工具取得真实接口，再执行；已读且仍在上下文中可复用。主题（${hintParts.join(' / ')}）或本地技能与插件。`,parameters:{type:'object',properties:{topic:{type:'string',enum:[...new Set(topics)]},skill:{type:'string'},skills:{type:'array',items:{type:'string'}},query:{type:'string'}},required:['topic']}}});
+    const topics=[...(isToolEnabled(builtinTools,'desktop_automation')?['browser',...(process.platform==='win32'?['desktop']:[])]:[]),...(hasImg?['sd_paint']:[]),...(hasPy?['office','docx','xlsx','pptx','pdf','chart','audio','svg_rig',...(caps.design?['design']:[]),...(caps.blender?['blender']:[]),...(caps.forma?['cad_3d']:[]),...(caps.godot?['godot']:[])]:[]),...(hasSvg?['web_animation']:[]),...(hasAgent?['local_skills']:[]),...(hasPlugins?['plugins']:[])];
+    const hintParts=[...(hasImg?['sd_paint']:[]),...(hasPy?['office','docx','xlsx','pptx','pdf','chart','audio',...(caps.design?['design[D2·Typst·矢量化]']:[]),...(caps.blender?['blender[写实3D·角色/材质/动画]']:[]),...(caps.forma?['cad_3d[参数化硬表面3D·机械/道具/stl/glb]']:[]),...(caps.godot?['godot[原生2D/3D游戏]']:[])]:[]),...(hasSvg?['web_animation[网页与多文件前端]']:[])];
+    defs.push({type:'function',function:{name:'get_tool_guide',description:`查询套件接口。主题（${hintParts.join(' / ')}）或本地技能与插件。`,parameters:{type:'object',properties:{topic:{type:'string',enum:[...new Set(topics)]},skill:{type:'string'},skills:{type:'array',items:{type:'string'}},query:{type:'string'}},required:['topic']}}});
   }
   return defs.filter(d=>toolAllowed(builtinTools,d.function.name));
 }
@@ -262,24 +262,9 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
     ].join('\n');
     return {ok:true,api:apiCheat,design_guide:chartSkill,note:'保存到 "." 的 .png 会自动展示。'};
   }
-  if(['run_python','office','ppt','pptx','docx','xlsx','office_kit'].includes(t)){
-    const pptSkill=readCustomSkill(root,'ppt_design')||'';
-    const apiCheat=[
-      'from office_kit import Deck, Doc, Book, chart_style, save_fig, render_formula',
-      '# PPT: d = Deck(theme="slate_navy")  # 可选主题见 office_kit.THEMES；底层对象 d.prs',
-      '# 自由栅格: s, g = d.free_slide(title); x, y, w, h = g.rect(col, row, colspan, rowspan)',
-      '# 快捷版式: d.cover(title, subtitle="", meta="", light=False) | d.section(num, title, subtitle="") | d.add_card(slide, x, y, w, h, heading="", items=())',
-      '#   d.kpi(title, [(val, label, note), ...], takeaway="") | d.cards(title, [(head, [pts]), ...], cols=3)',
-      '#   d.two_col(title, left_title, left_items, right_title, right_items) | d.timeline(title, [(stage, desc), ...])',
-      '#   d.flow_chain(title, [(step, desc), ...], takeaway="") | d.matrix_2x2(title, [(quad, [pts]), ...], x_label="", y_label="")',
-      '#   d.insight_split(title, headline, points=(), image_path="", metric=None) | d.table(title, headers, rows)',
-      '#   d.chart_slide(title, image_path, heading="", points=[]) | d.formula_slide(title, tex, explanation=[])',
-      '#   d.add_formula(slide, tex, x, y) | d.closing(title, subtitle="", light=False) | d.save("out.pptx")',
-      '# Word: doc = Doc(theme=...); doc.title/h1/p/formula/callout/table(...); doc.save("out.docx")',
-      '# Excel: bk = Book(theme=...); bk.add_sheet(name, headers, rows); bk.save("out.xlsx")'
-    ].join('\n');
-    return {ok:true,api:apiCheat,design_guide:pptSkill,note:'修改已有文件用原生库原地另存到 "."；新建可用 office_kit（支持 .prs/.doc/.wb 访问底层对象）。'};
-  }
+  const {officeGuide,guides}=require('./lib/office-guides.cjs');
+  if(Object.hasOwn(guides,t)||t==='ppt')return officeGuide(t==='ppt'?'pptx':t);
+  if(['run_python','office','office_kit'].includes(t))return {ok:true,formats:guides,note:'用附件路径读取，成品另存到当前目录。'};
   if(['svg','svg_rig','render_svg'].includes(t)){
     const svgSkill=readCustomSkill(root,'svg_rig')||'';
     const apiCheat=[
@@ -306,7 +291,7 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
     const content=readCustomSkill(root,'forma_3d')||'';
     if(content)return {ok:true,skill:'forma_3d',content};
   }
-  if(['design','design_suite','d2','typst','pdf','vtracer','vector','diagram'].includes(t)){
+  if(['design','design_suite','d2','typst','vtracer','vector','diagram'].includes(t)){
     const content=readCustomSkill(root,'design_suite')||'';
     if(content)return {ok:true,skill:'design_suite',content};
   }
@@ -364,7 +349,7 @@ function toolSystemPrompt(builtinTools,root='',workRoot='',opts={}){
     lines.push('联网状态：已开启联网搜索，需核查事实或时效信息优先调 `web_search`。');
   }
   if(hasTools){
-    lines.push('套件规范：首次使用内置套件前必须先查 `get_tool_guide(topic=对应主题)`，收到说明后再调用；已有说明仍在上下文可复用，禁止猜函数名。路由：文档→office，图表→chart，音频→audio，SVG骨骼动画→svg_rig，生图→sd_paint；3D/设计按可用主题 blender/cad_3d/godot/design 选择；网页工程→web_animation，本地技能→local_skills（再传 skill 读全文）。仅使用已声明主题；普通文件/Shell查询无需查指南。');
+    lines.push('首次用套件先查 get_tool_guide(topic)，收到说明后再调用。已有说明直接用。Word→docx，Excel→xlsx，PPT→pptx，PDF→pdf，多格式→office，图表→chart，音频→audio，SVG动画→svg_rig，生图→sd_paint，网页→web_animation，本地技能→local_skills。');
   }
   if(hasPreview){
     if(hasPy){
@@ -380,7 +365,7 @@ function toolSystemPrompt(builtinTools,root='',workRoot='',opts={}){
     }
   }
   if(hasPy||isToolEnabled(builtinTools,'local_agent')){
-    lines.push('文件交付：当前使用用户电脑的本地文件系统。实际写入文件，使用工具返回的真实路径，勿编造 sandbox:/mnt/data/ 下载链接。新建文件或 Python 返回的文件会自动展示卡片，无需重复贴链接或全文。'+
+    lines.push('文件交付：当前使用用户电脑的本地文件系统。实际写入文件，使用工具返回的真实路径，勿编造 sandbox:/mnt/data/ 下载链接。新建文件或 Python 返回的文件会自动展示卡片，不要重复贴链接、图片路径或全文。'+
       (isToolEnabled(builtinTools,'local_agent')?'仅需展示已有文件时，调用 show_file 一次。':''));
   }
   if(isToolEnabled(builtinTools,'local_agent')&&workRoot)lines.push(`项目目录：${workRoot}。`);
@@ -1051,7 +1036,7 @@ async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,o
     if(modM){
       const rawMod=modM[1].split('.')[0];
       const pkg=PIP_MAP[rawMod]||rawMod;
-      const INTERNAL_MODS=new Set(['office_kit','officekit','svg_kit','svgkit','creative_kit','creativekit','blender_bridge','blenderbridge','audio_kit','audiokit','browser_kit','desktop_kit','docx_extract','pptx_preview']);
+      const INTERNAL_MODS=new Set(['office_tasks','office_kit','officekit','svg_kit','svgkit','creative_kit','creativekit','blender_bridge','blenderbridge','audio_kit','audiokit','browser_kit','desktop_kit','docx_extract','pptx_preview']);
       if(INTERNAL_MODS.has(rawMod.toLowerCase())){
         if(rawMod.toLowerCase()==='officekit')result={...result,stderr:(result.stderr||'')+'\n[提示] 内置模块名为 office_kit（带下划线），请改用 from office_kit import ...'};
         if(rawMod.toLowerCase()==='svgkit')result={...result,stderr:(result.stderr||'')+'\n[提示] 内置模块名为 svg_kit（带下划线），请改用 from svg_kit import ...'};
@@ -1089,6 +1074,21 @@ async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,o
     const lastLine=errLines[errLines.length-1]||'';
     const lineM=[...errLines].reverse().find(l=>/^File\s+".*",\s+line\s+\d+/i.test(l))?.match(/line\s+(\d+)/i);
     error_summary=lastLine+(lineM?` (line ${lineM[1]})`:'');
+  }
+  const documents=files.filter(f=>/\.(docx|pptx|xlsx|pdf)$/i.test(f.name)&&f.size<32*1024*1024).slice(0,8);
+  if(documents.length&&result.exitCode===0){
+    try{
+      const check=await runCommand(usedBin,[...usedPrefix,path.join(pythonModuleDir,'office_tasks.py'),...documents.map(f=>f.path)],
+        {cwd,env:pyEnv,timeout:15000,signal});
+      const rows=check.exitCode===0?check.stdout.trim().split(/\r?\n/).filter(Boolean).map(line=>JSON.parse(line)):[];
+      const report=rows.length===documents.length?rows.map(r=>r.ok?
+        r.file+' ✓'+(r.pages?' '+r.pages+'p':'')+(r.formulas?' 公式待重算':''):
+        r.file+' '+(r.error||r.warnings?.slice(0,2).join(' / '))).join(' · ').slice(0,650):'incomplete';
+      result.stdout='[Office check] '+report+'\n'+result.stdout;
+    }catch(error){
+      if(signal?.aborted)throw error;
+      result.stdout='[Office check] incomplete\n'+result.stdout;
+    }
   }
   const hasAutoRender=files.some(f=>/\.(png|jpe?g|webp|gif|svg|html?)$/i.test(f.name||''));
   return {ok:result.exitCode===0,exitCode:result.exitCode,stdout:(result.stdout||'').slice(0,6000),stderr:(result.stderr||'').slice(0,1800),...(error_summary?{error_summary}:{}),...(hasAutoRender?{note:'产物已自动在对话中渲染展示。'}:{}),cwd,files};
@@ -1886,10 +1886,14 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
       if(gRes.lora){readLoraGuides.add(String(gRes.lora).toLowerCase());readLoraGuides.add('detail:'+String(gRes.lora).toLowerCase());}
       if(Array.isArray(gRes.guides))for(const g of gRes.guides)if(g?.lora){readLoraGuides.add(String(g.lora).toLowerCase());readLoraGuides.add('detail:'+String(g.lora).toLowerCase());}
     }
-    if(readLoraGuides&&gRes?.ok&&!args.skill&&!args.skills?.length)readLoraGuides.add('topic:'+String(args.topic).toLowerCase());
+    if(readLoraGuides&&gRes?.ok&&!args.skill&&!args.skills?.length){
+      const topic=String(args.topic).toLowerCase();
+      readLoraGuides.add('topic:'+topic);
+      for(const format of Object.keys(gRes.formats||{}))readLoraGuides.add('topic:'+format);
+    }
     return gRes;
   }
-  const missingGuides=readLoraGuides?requiredGuides(name,args).filter(topic=>!readLoraGuides.has('topic:'+topic)):[];
+  const missingGuides=readLoraGuides?requiredGuides(name,args,readLoraGuides).filter(topic=>!readLoraGuides.has('topic:'+topic)):[];
   if(missingGuides.length&&!getToolDefinitions(builtinTools,{plugins,kbDirs,root}).find(d=>d.function.name==='get_tool_guide')?.function.parameters.properties.topic.enum.includes(missingGuides[0]))return {ok:false,error:'所需工具能力未启用或依赖未安装：'+missingGuides[0]};
   if(missingGuides.length)return {ok:false,need_tool_guide:true,required_topics:missingGuides,next_call:{name:'get_tool_guide',arguments:{topic:missingGuides[0]}},error:'尚未执行。先读取对应说明，然后重新调用原工具；读取说明不代表任务完成。'};
   if(name==='tool_search'){return searchTools(args.query,{builtinTools,plugins,root});}

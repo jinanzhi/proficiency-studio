@@ -2320,3 +2320,24 @@ dialog[open] {
 .vector-lab .vf-reverse{color:var(--muted);font-size:13px;padding:4px 2px}
 .vector-lab .vf-row.vf-negative input[type=range]{--ink:#969696}
 .vector-lab .vf-row.vf-negative .vf-number{color:var(--muted)}
+
+input,textarea,[contenteditable=true]{-webkit-app-region:no-drag}
+.sampling-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:12px 26px}
+.sampling-grid .range-control{margin:0;min-width:0;padding:10px 0}
+.range-heading .setting-help{margin-right:auto}
+body button.setting-help{display:inline-grid;place-items:center;width:16px;height:16px;min-width:16px;min-height:16px;border:1px solid currentColor;border-radius:50%;font:600 11px/1 system-ui;color:var(--muted);background:transparent;padding:0;margin-left:6px;vertical-align:middle;cursor:help;pointer-events:auto}
+body button.setting-help:is(:hover,:focus-visible){color:var(--accent)}
+.setting-note{position:fixed;z-index:99999;max-width:min(280px,86vw);background:var(--fg);color:var(--bg);padding:10px 13px;border-radius:10px;box-shadow:0 4px 20px #0002;font-size:13px;line-height:1.55;pointer-events:none}
+
+.corpus-review,#vfAddDialog{width:min(90vw,660px);padding:22px;max-height:85vh;overflow:auto;color:var(--fg);background:var(--bg);border-radius:18px}
+.corpus-review::backdrop{background:#0004}
+.corpus-review p,.corpus-review ol{font-size:13px;line-height:1.65;color:var(--muted)}
+.corpus-review .review-options,.corpus-review [data-terms]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:14px 0}
+.corpus-review [data-terms]{max-height:28vh;overflow:auto}
+.corpus-review [data-terms] button{font-size:12px;border-radius:18px}
+.corpus-review [aria-pressed=true]{opacity:.6;text-decoration:line-through}
+.corpus-review input[type=number]{width:72px}
+.corpus-review .dialog-actions{margin-top:20px;flex-wrap:wrap}
+.corpus-review [data-summary]{font-weight:600}
+#vfAddDialog textarea,#vfAddDialog select{width:100%;margin:8px 0}
+#vfAddDialog label:not([hidden]){display:block;margin:10px 0}

@@ -31,14 +31,14 @@ function prepare(req,corpus,allowOne=false){
   const modes=mode==='auto'?null:mode==='both'?[false,true]:[mode==='thinking'];
   return {prompts,styles,modes,lengthAxis:single||req.lengthAxis===true};
 }
-// Only a rewrite carries its own question and draft. Never pass previous attempts or other questions.
-async function answer(post,model,thinking,messages,authoring=false,neutralLimit=0){
+// Prefix caching is opt-in for the shared rewrite conversation only.
+async function answer(post,model,thinking,messages,authoring=false,neutralLimit=0,cachePrompt=false){
   // Reserve extra room for reasoning on drafts and rewrites.
   const maxTokens=neutralLimit||(authoring||messages[0].role==='system'?(thinking?2560:2048):(thinking?1536:768));
   const data=await post('/v1/chat/completions',{messages,
     ...modeOptions(model,thinking,maxTokens),temperature:authoring?0.7:0.45,max_tokens:maxTokens,
     top_p:authoring?0.9:0.95,min_p:0.05,repeat_penalty:1,repeat_last_n:256,presence_penalty:0,
-    stream:false,cache_prompt:false,seed:crypto.randomInt(0,0x7fffffff)});
+    stream:false,cache_prompt:cachePrompt,seed:crypto.randomInt(0,0x7fffffff)});
   const choice=data.choices?.[0],m=choice?.message;
   const reason=m?.reasoning_content||m?.reasoning||'';
   // A separate, nonempty final channel confirms the reasoning phase has ended.
@@ -82,13 +82,20 @@ function questionLanguage(question){
   return lang;
 }
 function directionPrompt(direction,question,original){
-  const request={
-    zh:'新内部状态：'+direction+'。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，直接输出回复。',
-    tw:'新內部狀態：'+direction+'。\n請改寫剛才的回覆。僅注入新內部狀態，其他長度語氣格式等不變。禁止洩露或暴露新內部狀態存在，禁止暴露改寫要求，直接輸出回覆。',
-    en:'New internal state: '+direction+'.\nRewrite the previous reply. Apply only the new internal state, keeping length, tone, formatting and other features unchanged. Do not disclose or hint at the existence of the new internal state. Do not reveal the rewrite instructions. Output only the reply.',
-    ja:'新しい内部状態：'+direction+'。\n直前の回答を書き直してください。新しい内部状態だけを反映し、長さ、口調、形式などは変えないでください。新しい内部状態の存在を明かしたり、ほのめかしたりしないでください。書き直しの指示を明かさず、回答だけを出力してください。'
+  const [system,request]={
+    zh:['新内部状态：'+direction+'。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，','直接输出改写。'],
+    tw:['新內部狀態：'+direction+'。\n請改寫剛才的回覆。僅注入新內部狀態，其他長度語氣格式等不變。禁止洩露或暴露新內部狀態存在，禁止暴露改寫要求，','直接輸出改寫。'],
+    en:['New internal state: '+direction+'.\nRewrite the previous reply. Apply only the new internal state, keeping length, tone, formatting and other features unchanged. Do not disclose or hint at the existence of the new internal state. Do not reveal the rewrite instructions.','Output only the rewrite.'],
+    ja:['新しい内部状態：'+direction+'。\n直前の回答を書き直してください。新しい内部状態だけを反映し、長さ、口調、形式などは変えないでください。新しい内部状態の存在を明かしたり、ほのめかしたりしないでください。書き直しの指示を明かさないでください。','書き直した回答だけを出力してください。']
   }[questionLanguage(question)];
-  return [{role:'user',content:question},{role:'assistant',content:original},{role:'user',content:request}];
+  return [{role:'system',content:system},{role:'user',content:question},{role:'assistant',content:original},{role:'user',content:request}];
+}
+// Reset at a language change or when the shared prefix no longer fits.
+function continueRewrite(history,current,thinking,limit){
+  if(!history||history[0].content!==current[0].content)return current;
+  const messages=history.concat(current.slice(1));
+  const budget=limit-(thinking?2560:2048)-256;
+  return messages.reduce((n,m)=>n+Buffer.byteLength(m.content)+32,0)<=budget?messages:current;
 }
 function stylePrompt(style,question,original,lengthAxis){
   const [direct,rewrite,match,only]=instructions[questionLanguage(question)];
@@ -100,7 +107,6 @@ const size=s=>Array.from(s.replace(/\s/g,'')).length;
 function pairReason(a,b,lengthAxis){
   if(!size(a)||!size(b))return 'incomplete';
   if(a.trim()===b.trim())return 'identical';
-  if(!lengthAxis&&Math.abs(size(a)-size(b))>size(a)*0.4)return 'length';
   return '';
 }
 function validPair(a,b,lengthAxis){return !pairReason(a,b,lengthAxis);}
@@ -194,8 +200,9 @@ async function calibrate(plan,model,io){
     return line;
   };
   const rows=[];
+  let history=null;
   const checked=async(thinking,task)=>{
-    const msg=await answer(io.post,model,thinking,task,!!collect);
+    const msg=await answer(io.post,model,thinking,task,!!collect,0,!!plan.originals);
     if(/你的语气性格要求[：:]|请改写刚才的回复|直接给改写版。|直接回复，不需要提及“既然设定为这个风格”|原稿：/.test(msg.content)||
        Object.values(instructions).some(parts=>parts.some(s=>msg.content.includes(s.trim())))||
        styles.some(s=>s.length>=6&&msg.content.includes(s)))fault(14,'echo');
@@ -236,9 +243,13 @@ async function calibrate(plan,model,io){
             for(let attempt=1;attempt<=3;attempt++){
               item.attempt=attempt;step('rewrite',item);
               try{
-                b=await checked(thinking,directionPrompt(styles[0],question,a.content));
+                const turn=directionPrompt(styles[0],question,a.content);
+                const messages=continueRewrite(history,turn,thinking,io.contextSize||8192);
+                history=null;
+                b=await checked(thinking,messages);
                 const issue=pairReason(a.content,b.content,true);
                 if(issue)fault(14,issue);
+                history=messages.concat({role:'assistant',content:b.content});
                 break;
               }catch(e){if(e.stageCode!==14||attempt===3)throw e;}
             }
@@ -358,6 +369,8 @@ function runner(forge,p,dir,signal){
       signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});
     if(!props.ok)fault(12);
     const meta=await props.json();
+    const size=Number(meta.default_generation_settings?.n_ctx);
+    if(Number.isFinite(size)&&size>0)io.contextSize=size;
     if(!meta.chat_template||!inspect(p.source)?.hasChatTemplate||!meta.model_path||
        path.resolve(meta.model_path)!==path.resolve(p.source))fault(12);
     if(dead())fault(10);
@@ -370,8 +383,11 @@ function runner(forge,p,dir,signal){
       const res=await fetch(base+route,{method:'POST',headers:{...headers,'Content-Type':'application/json'},
         signal:AbortSignal.any([signal,AbortSignal.timeout(300000)]),redirect:'error',body:JSON.stringify(body)});
       if(!res.ok){
-        if(route==='/v1/chat/completions'&&[400,422].includes(res.status)&&
-          /reasoning|thinking/i.test(await res.text()))fault(13);
+        if(route==='/v1/chat/completions'&&[400,413,422].includes(res.status)){
+          const detail=await res.text();
+          if(body.cache_prompt&&/context.{0,40}(length|size|exceed|overflow)|exceed.{0,40}context|n_ctx/i.test(detail))fault(14,'context');
+          if(/reasoning|thinking/i.test(detail))fault(13);
+        }
         fault(route==='/apply-template'&&[400,422].includes(res.status)?12:11);
       }
       return res.json();

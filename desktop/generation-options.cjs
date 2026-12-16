@@ -17,6 +17,8 @@ function generationOptions(config,providerId,modelName='',opts={}){
     result.min_p=Number(config.minP??.05);
     result.repeat_penalty=Number(config.repeatPenalty??1.0);
     result.repeat_last_n=256;
+    result.xtc_probability=Number(config.xtcProbability??0);
+    result.xtc_threshold=Number(config.xtcThreshold??.1);
     result.presence_penalty=Number.isFinite(Number(config.presencePenalty))?Number(config.presencePenalty):defaultPresencePenalty(modelName,!!opts?.hasTools);
     const budget=localReasoningBudget(config);
     const effortOnly=usesEffortOnlyThinking(modelName);
@@ -40,7 +42,7 @@ function validatePreferences(value){
   if(value.mobileServerEnabled!==undefined&&typeof value.mobileServerEnabled!=='boolean')throw Error('无效的手机访问开关');
   if(value.kbDirs!==undefined&&typeof value.kbDirs!=='string')throw Error('无效的知识库目录配置');
   if(value.providerContexts!==undefined)for(const limit of Object.values(value.providerContexts))if(!Number.isInteger(limit)||limit<512||limit>2097152)throw Error('模型服务上下文窗口应为 512–2097152 tokens');
-  const bounds={temperature:[0,2],maxTokens:[1,131072],topP:[0,1],minP:[0,1],repeatPenalty:[1,2],presencePenalty:[0,2],reasoningLevel:[0,3],fontSize:[12,20],uiFontSize:[12,18],chatWidth:[640,1200],cornerRadius:[4,20],sdClipSkip:[1,12],sdSteps:[0,50],sdCfgScale:[0,15]};
+  const bounds={temperature:[0,2],maxTokens:[1,131072],topP:[0,1],minP:[0,1],repeatPenalty:[1,2],presencePenalty:[0,2],xtcProbability:[0,1],xtcThreshold:[0,.5],reasoningLevel:[0,3],fontSize:[12,20],uiFontSize:[12,18],chatWidth:[640,1200],cornerRadius:[4,20],sdClipSkip:[1,12],sdSteps:[0,50],sdCfgScale:[0,15]};
   for(const [key,[min,max]]of Object.entries(bounds))if(value[key]!==undefined&&(!Number.isFinite(+value[key])||+value[key]<min||+value[key]>max))throw Error('参数超出范围：'+key);
   for(const key of ['maxTokens','reasoningLevel','fontSize','uiFontSize','chatWidth','cornerRadius','sdClipSkip','sdSteps'])if(value[key]!==undefined&&!Number.isInteger(+value[key]))throw Error('参数应为整数：'+key);
   for(const key of ['accentColor','backgroundColor'])if(value[key]!==undefined&&!/^#[0-9a-f]{6}$/i.test(value[key]))throw Error('请选择有效的颜色');
@@ -54,7 +56,7 @@ function validatePreferences(value){
     for(const preset of value.generationPresets){
       if(!preset||typeof preset!=='object'||typeof preset.id!=='string'||!preset.id)throw Error('预设格式无效');
       const name=String(preset.name||'').trim();if(!name||name.length>40)throw Error('预设名称应为 1–40 个字符');
-      for(const [key,[min,max]]of Object.entries({temperature:[0,2],maxTokens:[1,131072],topP:[0,1],minP:[0,1],repeatPenalty:[1,2],presencePenalty:[0,2],reasoningLevel:[0,3]})){
+      for(const [key,[min,max]]of Object.entries({temperature:[0,2],maxTokens:[1,131072],topP:[0,1],minP:[0,1],repeatPenalty:[1,2],presencePenalty:[0,2],xtcProbability:[0,1],xtcThreshold:[0,.5],reasoningLevel:[0,3]})){
         if(preset[key]!==undefined&&(!Number.isFinite(+preset[key])||+preset[key]<min||+preset[key]>max))throw Error('预设参数超出范围：'+key);
       }
       for(const key of ['maxTokens','reasoningLevel'])if(preset[key]!==undefined&&!Number.isInteger(+preset[key]))throw Error('预设参数应为整数：'+key);

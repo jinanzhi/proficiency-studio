@@ -69,6 +69,7 @@ async function renderVectors(sequence,selectedModel){
             <div class="vf-bar">
               <div><strong>${t('① 原回复底稿','① Original replies')}</strong>
               <div class="item-sub" id="vfBaselineInfo"></div></div>
+              <button id="vfLocateBaseline" type="button" hidden>${t('打开底稿所在文件夹','Show original replies in folder')}</button>
               <button id="vfBaseline" type="button">${t('生成底稿','Generate replies')}</button>
             </div>
             <strong>${t('② 按方向改写','② Rewrite in a chosen style')}</strong>
@@ -86,15 +87,16 @@ async function renderVectors(sequence,selectedModel){
             <label for="vfBatch">${t('语料库','Corpus library')}</label>
             <div class="vf-bar vf-library">
               <select id="vfBatch"></select>
-              <button id="vfExtend" type="button">${t('追加题目','Add questions')}</button>
+              <button id="vfExtend" type="button">${t('追加并另存','Mix a copy')}</button>
               <button id="vfCorpusFolder" type="button">${t('打开文件夹','Open folder')}</button>
+              <button id="vfReview" type="button">${t('自动评估语料','Review corpus')}</button>
               <button id="vfDelete" class="vf-danger">${t('删除语料','Delete corpus')}</button>
             </div>
             <p id="vfNoBatch" class="item-sub">${t('暂无语料。先到「制作语料」改写原回复。','Create a corpus of paired answers first.')}</p>
             <div id="vfTrainFields">
               <label>${t('向量名称','Vector name')}<input id="vfVectorName" maxlength="64"></label>
               <div class="vf-files">
-                <label>${t('采集模式','Capture')}<select id="vfModes"><option value="auto">${t('自动适配','Auto')}</option><option value="direct">${t('仅直答','Direct only')}</option><option value="thinking">${t('仅思考','Thinking only')}</option><option value="both">${t('直答 + 思考','Direct + thinking')}</option></select></label>
+                <label>${t('采集模式','Capture')}${controlHelp('vfModes')}<select id="vfModes"><option value="auto">${t('自动适配','Auto')}</option><option value="direct">${t('仅直答','Direct only')}</option><option value="thinking">${t('仅思考','Thinking only')}</option><option value="both">${t('直答 + 思考','Direct + thinking')}</option></select></label>
               </div>
               <p class="item-sub">${t('使用顶部的目标模型。新滑块默认归零。','Uses the target model above. New sliders start at zero.')}</p>
               <div class="vf-actions"><button class="primary" id="vfAuto" disabled>${t('开始炼制','Train vector')}</button></div>
@@ -114,9 +116,12 @@ async function renderVectors(sequence,selectedModel){
       <dialog id="vfAddDialog">
         <strong id="vfAddTitle"></strong>
         <p id="vfAddModel" class="item-sub"></p>
+        <label>${t('另存名称','Save as')}<input id="vfMixName" maxlength="64"></label>
+        <label>${t('本次改写方向','Rewrite direction')}<textarea id="vfMixStyle" rows="3" maxlength="500"></textarea></label>
         <select id="vfTarget" aria-label="${t('补充题量','Corpus target')}"></select>
         <input hidden id="vfAddFile" type="file" accept=".json,application/json">
-        <p class="item-sub">${t('沿用原模型和改写方向，只改写新题。已有向量保持不变。','Reuse the original model and direction. New pairs are merged into this corpus. Existing vectors stay unchanged.')}</p>
+        <label id="vfMixAmount">${t('处理题数','Questions')}<input type="number" id="vfMixCount" min="1"></label>
+        <p>${t('只改所选题，原语料和已有向量不变。','Only selected answers change. The original corpus and vectors stay intact.')}</p>
         <div class="setting-actions"><button id="vfAddCancel">${t('取消','Cancel')}</button><button id="vfAddGo" class="primary">${t('开始追加','Start')}</button></div>
       </dialog>
       <dialog id="vfRenameFile">
@@ -160,6 +165,7 @@ async function renderVectors(sequence,selectedModel){
   showPane(lastVectorPane);
   function libraryState(){
     remove.disabled=!batch.value||deleting||phase==='running';
+    $('#vfReview').disabled=remove.disabled;
     $('#vfExtend').disabled=remove.disabled||unloading;
     $('#vfNoBatch').hidden=!!batch.value;
     $('#vfTrainFields').hidden=!batch.value;
@@ -191,12 +197,19 @@ async function renderVectors(sequence,selectedModel){
       t('已选文件 ','Selected file ')+previousFile.replaceAll('\\','/').split('/').pop():'';
   };
   const sourceCount=$('#vfCount');
-  const baselineButton=$('#vfBaseline');
+  const baselineButton=$('#vfBaseline'),locateBaseline=$('#vfLocateBaseline');
+  locateBaseline.onclick=guarded(async()=>{
+    if(!await api('vectors.locateBaseline')){
+      setBaseline(0);
+      notify(t('未找到底稿文件','Original replies file not found'));
+    }
+  });
   function setBaseline(count){
     presetCount=count;
     $('#vfBaselineInfo').textContent=count?t('已有 '+count+' 条原回复，可重复使用。',count+' original replies ready to reuse.'):
       t('用内置题库逐题生成原回复，或在下方自选 JSON。','Answer the bundled questions once, or select your own JSON below.');
     baselineButton.hidden=count>0;
+    locateBaseline.hidden=!count;
     const fileOption=sourceCount.querySelector('option[value="file"]');
     sourceCount.replaceChildren();
     for(const n of new Set([8,40,80,count])){
@@ -226,19 +239,91 @@ async function renderVectors(sequence,selectedModel){
     if(!vectorName.value||old!==batch.value)vectorName.value=batch.value;
     buttons();
   }
+  $('#vfReview').onclick=guarded(async()=>{
+    const name=batch.value,ignored=new Set();
+    const dialog=document.createElement('dialog');
+    dialog.className='corpus-review';
+    dialog.innerHTML=`<div class="dialog-heading"><h2>${t('自动评估语料','Review corpus')} · ${esc(name)}</h2><button type="button" data-close>${t('关闭','Close')}</button></div>
+      <div class="review-options">
+        <label>${t('最多移除','Remove up to')} <input type="number" min="0" step="1" data-limit disabled></label>
+        <label><input type="checkbox" checked data-length> ${t('平衡总字数（±20%）','Balance total length (±20%)')}</label>
+      </div>
+      <div data-summary></div>
+      <p>${t('对比每对原文和改写，增加记 1，减少记 −1。净增至少 3 对且占 15% 才列出。点词可豁免，再点恢复。','Each pair votes +1 for an increase or −1 for a decrease. Net gains of at least 3 pairs and 15% appear here. Click to exempt or restore.')}</p>
+      <div data-terms></div><details><summary data-count></summary><ol data-list></ol></details>
+      <div class="dialog-actions"><input data-output maxlength="64" aria-label="${t('另存名称','Save as')}"><button class="primary" data-save disabled>${t('一键优化并另存','Optimize a copy')}</button></div>`;
+    document.body.append(dialog);
+    const find=k=>dialog.querySelector('[data-'+k+']');
+    const limit=find('limit'),save=find('save'),balance=find('length');
+    find('output').value=name.slice(0,50)+t(' - 优化',' - Clean');
+    let hash,seq=0,busy=false;
+    const pct=x=>(100*x).toFixed(1)+'%';
+    const run=guarded(async(write=false)=>{
+      if(busy)return;
+      const id=++seq;
+      save.disabled=true;
+      find('terms').inert=true;
+      if(write){
+        busy=true;
+        for(const el of dialog.querySelectorAll('input,button'))el.disabled=true;
+      }
+      find('summary').textContent=t('正在评估…','Reviewing…');
+      try{
+        const data=await api('vectors.review',{name,hash,save:write,ignore:[...ignored],length:balance.checked,
+          limit:limit.value===''?undefined:Number(limit.value),output:find('output').value.trim()});
+        if(write){dialog.close();if(live()){vectorName.value=data;await batches(data);}return;}
+        if(id!==seq||!dialog.open)return;
+        hash=data.hash;
+        const {n,cap,initial,final,terms,removed}=data;
+        limit.disabled=false;limit.max=cap;
+        limit.value=Math.min(cap,Math.max(0,Math.floor(limit.value===''?Math.ceil(n*.1):Number(limit.value))));
+        find('summary').textContent=t('保留 '+(n-removed.length)+' / '+n+' 对 · 改写总长相对原文 ',(n-removed.length)+' / '+n+' pairs kept · Length vs original ')+pct(initial)+' → '+pct(final);
+        find('terms').innerHTML=terms.map(({word,net,remaining,up,down})=>
+          `<button type="button" data-word="${esc(word)}" aria-pressed="${ignored.has(word)}">${esc(word)} · ${ignored.has(word)?t('已豁免','Exempt'):'↑'+up+' ↓'+down+' · '+pct(net/n)+' → '+pct(remaining/(n-removed.length))}</button>`).join('')||t('没有明显偏高的字词','No marked increases');
+        find('count').textContent=t('预计移除 '+removed.length+' 对 · 按影响排序','Removing '+removed.length+' pairs · highest impact first');
+        find('list').innerHTML=removed.map(r=>`<li>#${r.i+1} · ${r.b} → ${r.a}　${esc(r.q)}</li>`).join('');
+        save.disabled=!removed.length;
+      }catch(e){
+        if(id===seq){find('summary').textContent=e.message;if(write)save.disabled=false;}
+      }finally{
+        if(id===seq)find('terms').inert=false;
+        if(write){busy=false;for(const el of dialog.querySelectorAll('input,button:not([data-save])'))el.disabled=false;}
+      }
+    });
+    dialog.oncancel=e=>{if(busy)e.preventDefault();};
+    dialog.onclose=()=>dialog.remove();
+    find('close').onclick=()=>dialog.close();
+    find('terms').onclick=e=>{
+      const word=e.target.dataset.word;
+      if(!word)return;
+      if(!ignored.delete(word))ignored.add(word);
+      run();
+    };
+    limit.oninput=()=>{save.disabled=true;seq++;if(limit.value!=='')limit.value=Math.min(+limit.max,Math.max(0,Math.floor(+limit.value)));};
+    limit.onchange=balance.onchange=()=>run();
+    save.onclick=()=>run(true);
+    dialog.showModal();await run();
+  });
   batch.onchange=()=>{vectorName.value=batch.value;buttons();};
   const addDialog=$('#vfAddDialog'),target=$('#vfTarget'),extra=$('#vfAddFile');
-  target.onchange=()=>{extra.hidden=target.value!=='file';};
+  target.onchange=()=>{
+    extra.hidden=target.value!=='file';
+    $('#vfMixAmount').hidden=!extra.hidden;
+    const amount=$('#vfMixCount');
+    amount.max=target.selectedOptions[0].dataset.max||512;
+    amount.value=Math.min(8,+amount.max);
+  };
   $('#vfAddCancel').onclick=()=>addDialog.close();
   $('#vfExtend').onclick=guarded(async()=>{
     const name=batch.value;
-    const {count,model:source}=await api('vectors.batchInfo',{name});
+    const {count,model:source,direction,fresh}=await api('vectors.mixInfo',{name});
     if(!live()||name!==batch.value)return;
     $('#vfAddTitle').textContent=name+t(' · 已有 '+count+' 对',' · '+count+' pairs');
     $('#vfAddModel').textContent=short(source);
-    target.innerHTML=[...new Set([8,40,80,presetCount])].filter(n=>n>count&&n<=presetCount).map(n=>'<option value="'+n+'">'+
-      t('补至 '+n+' 对 · 新增 '+(n-count)+' 题','Target '+n+' · '+(n-count)+' new questions')+'</option>').join('')+
-      '<option value="file">'+t('自选 JSON · 跳过重复题','Custom JSON · skip duplicates')+'</option>';
+    $('#vfMixName').value=name.slice(0,50)+t(' - 混合',' - Mix');
+    $('#vfMixStyle').value=direction;
+    target.innerHTML=(fresh?`<option value="new" data-max="${fresh}">${t('追加新题','Add new questions')} · ${fresh}</option>`:'')+
+      `<option value="replace" data-max="${count}">${t('抽取旧题，用底稿重新改写','Resample existing originals')}</option><option value="file">${t('追加 JSON 全部新题','Add all fresh JSON questions')}</option>`;
     extra.value='';target.onchange();
     const go=$('#vfAddGo');
     go.onclick=guarded(async()=>{
@@ -246,8 +331,8 @@ async function renderVectors(sequence,selectedModel){
       if(custom&&!extra.files.length)throw Error(t('请选择原回复 JSON 文件','Choose an original replies JSON file'));
       go.disabled=true;
       try{
-        const job=await api('vectors.start',{auto:true,collect:true,append:true,name,model:source,
-          ...(custom?{questions:workspace.filePath(extra.files[0])}:{target:Number(target.value)})});
+        const job=await api('vectors.start',{auto:true,collect:true,mixFrom:name,name:$('#vfMixName').value.trim(),model:source,direction:$('#vfMixStyle').value.trim(),
+          ...(custom?{questions:workspace.filePath(extra.files[0])}:target.value==='replace'?{rework:Number($('#vfMixCount').value)}:{target:count+Number($('#vfMixCount').value)})});
         addDialog.close();
         if(live())await watch(job);
       }finally{go.disabled=false;}
@@ -290,8 +375,8 @@ async function renderVectors(sequence,selectedModel){
     if(values.vfBatch!==batch.value)vectorName.value=batch.value;
     buttons();
   }
-  $('#vfClear').onclick=()=>{
-    if(!confirm(t('清空表单草稿？已保存的进度和语料不受影响。','Clear the form? Saved progress and corpora will remain.')))return;
+  $('#vfClear').onclick=async()=>{
+    if(!await askSettings(t('清空表单草稿？已保存的进度和语料不受影响。','Clear the form? Saved progress and corpora will remain.')))return;
     for(const el of fields()){
       if(el===vectorName||el===batch||el===author)continue;
       if(el.options){el.selectedIndex=[...el.options].findIndex(x=>x.defaultSelected)===-1?0:[...el.options].findIndex(x=>x.defaultSelected);}
@@ -510,7 +595,7 @@ async function renderVectors(sequence,selectedModel){
     await refresh();
   }
   select.onchange=guarded(async()=>{
-    if(dirty&&!confirm(t('放弃尚未保存的修改？','Discard unsaved changes?'))){select.value=model;return;}
+    if(dirty&&!await askSettings(t('放弃尚未保存的修改？','Discard unsaved changes?'))){select.value=model;return;}
     await switchModel(select.value);
   });
   select.syncInventory=async s=>{
@@ -529,7 +614,7 @@ async function renderVectors(sequence,selectedModel){
     if(saving||(reload?remount.disabled:save.disabled))return;
     const single=singleValue();
     if(dirty&&single.mode==='add'&&nht(single.file)&&single.scale>=0.5&&
-      !confirm(t('当前加法强度可能引起复读，仍要保存吗？','This additive scale may cause repetition. Save anyway?')))return;
+      !await askSettings(t('当前加法强度可能引起复读，仍要保存吗？','This additive scale may cause repetition. Save anyway?')))return;
     saving=true;remounting=reload;buttons();
     try{
       if(dirty){
@@ -604,7 +689,7 @@ async function renderVectors(sequence,selectedModel){
         }finally{resume.disabled=false;}
       });
       discard.onclick=guarded(async()=>{
-        if(!confirm(t('永久删除这项未完成的进度和其中的配对？','Delete this unfinished job and its saved pairs?')))return;
+        if(!await askSettings(t('永久删除这项未完成的进度和其中的配对？','Delete this unfinished job and its saved pairs?')))return;
         await api('vectors.discard',{id:j.id});if(live())await showPending();
       });
       line.append(caption);
@@ -650,7 +735,7 @@ async function renderVectors(sequence,selectedModel){
     }
     const stage={baseline:t('生成原回复','Generating original replies'),probe:t('检测支持的模式','Checking modes'),ready:t('准备就绪','Ready'),validate:t('检查配对','Checking pairs'),store:t('保存语料','Saving corpus'),encode:t('套用目标模板','Target template'),neutral:t('原问题思考','Neutral thinking'),loading:t('加载底座','Loading'),draft:t('首稿','Draft'),rewrite:t('改写回复','Rewrite'),extract:t('提取向量','Extracting vector')}[job.stage];
     const mode=job.collect&&job.stage!=='probe'?(job.captureMode==='thinking'?t('思考','Thinking'):''):typeof job.thinking==='boolean'?(job.thinking?t('思考','Thinking'):t('直答','Direct')):'';
-    const failure={16:t('无法保存或读取进度，请检查磁盘','Could not read or save progress. Check disk space.'),10:t('临时引擎启动失败','Temporary engine failed'),11:t('本地请求失败','Local request failed'),12:t('模型模板未能保留完整上下文','Template lost required context'),13:t('模型未按所选模式回答，请检查模式或模板','Model response did not match the mode. Check the mode or template.'),17:t('未检测到可用模式，请检查模型输出和对话模板','No mode verified. Check model output and chat template.'),14:t('有效样本不足，两个顺序都需有合格回答。检查截断、重复或长度差。','Both orders need valid pairs. Check length, truncation and duplicates.'),15:t('本批过大，请拆分','Split the batch'),3:t('加载模型失败','Load failed'),6:t('超出 4096 token 上限','Exceeded 4096 tokens'),7:t('未能采集完整层输出','Incomplete layer outputs'),8:t('方向无效','Degenerate direction'),9:t('无法保存，请检查重名与文件格式','Save failed. Check name and format.')}[job.code];
+    const failure={16:t('无法保存或读取进度，请检查磁盘','Could not read or save progress. Check disk space.'),10:t('临时引擎启动失败','Temporary engine failed'),11:t('本地请求失败','Local request failed'),12:t('模型模板未能保留完整上下文','Template lost required context'),13:t('模型未按所选模式回答，请检查模式或模板','Model response did not match the mode. Check the mode or template.'),17:t('未检测到可用模式，请检查模型输出和对话模板','No mode verified. Check model output and chat template.'),14:t('有效样本不足，两个顺序都需有合格回答。检查截断或重复。','Both orders need valid pairs. Check truncation and duplicates.'),15:t('本批过大，请拆分','Split the batch'),3:t('加载模型失败','Load failed'),6:t('超出 4096 token 上限','Exceeded 4096 tokens'),7:t('未能采集完整层输出','Incomplete layer outputs'),8:t('方向无效','Degenerate direction'),9:t('无法保存，请检查重名与文件格式','Save failed. Check name and format.')}[job.code];
     const msg={idle:'',running:[job.baseline?t('底稿','Baseline'):job.preview?t('提取试用向量','Extracting preview'):job.append?t('追加题目','Adding questions'):job.collect?t('制作语料','Corpus'):t('炼制向量','Vector'),stage,mode,job.attempt>1?t('第 '+job.attempt+'/3 次','Attempt '+job.attempt+'/3'):'',job.done+' / '+job.total].filter(Boolean).join(' · '),complete:job.baseline?t('底稿已保存 · '+job.answers+' 条','Saved '+job.answers+' original replies'):job.preview?t('试用版已入库，原任务可继续','Preview saved. Original job can resume.'):job.collect?t('语料已保存 · '+job.pairs+' 对','Saved '+job.pairs+' pairs'):t('向量已入库','Vector saved'),failed:job.baseline&&job.code===14?t('未生成有效原回复','No valid original replies'):failure||t('任务失败','Job failed'),cancelled:job.collect&&job.pairs?t('已暂停 · 语料库有 '+job.pairs+' 对，可直接炼制','Paused · '+job.pairs+' pairs available for training'):t('已暂停，进度已保存','Paused and saved')}[phase];
     const statusBox=$('#vfStatus');
     statusBox.hidden=!job.name&&available;
@@ -661,7 +746,7 @@ async function renderVectors(sequence,selectedModel){
     base.textContent=job.model?[(job.collect?t('语料模型','Corpus model'):t('炼制基座','Base model')),job.library||short(job.model)].join(' · '):'';
     base.title=job.model||'';
     $('#vfRate').textContent=running?Math.min(99,Math.floor(100*job.done/job.total))+'%':'';
-    const reasonLabels={context:t('回放超长','Replay too long'),length:t('长度差异','Length mismatch'),truncated:t('达到上限截断','Token limit reached'),incomplete:t('不完整','Incomplete'),format:t('格式','Format'),identical:t('重复','Identical'),echo:t('复述指令','Prompt echo')};
+    const reasonLabels={context:t('回放超长','Replay too long'),truncated:t('达到上限截断','Token limit reached'),incomplete:t('不完整','Incomplete'),format:t('格式','Format'),identical:t('重复','Identical'),echo:t('复述指令','Prompt echo')};
     const reasons=Object.entries(job.reasons||{}).map(([key,n])=>(reasonLabels[key]||t('其他','Other'))+' '+n).join(' · ');
     const fallback=job.directFallbacks?t('仅保留直答 '+job.directFallbacks+' 组','Direct only for '+job.directFallbacks+' pairs'):'';
     $('#vfJob').textContent=job.name?[msg,reasons,fallback,job.skipped?t('过滤 '+job.skipped+' 组','Filtered '+job.skipped+' groups'):''].filter(Boolean).join(' · '):t('仍可制作语料','Corpus generation is available.');

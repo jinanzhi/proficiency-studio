@@ -375,6 +375,23 @@ function rewritePlan(rt,req,prior){
 }
 function corpusPlan(rt,req,loadPresets=presets){
   const {prepare}=require('./vector-calibration.cjs');
+  if(req.collect&&req.mixFrom){
+    const {model,samples,labels,styles}=readBatch(rt,req.mixFrom);
+    if(model!==req.model||!samples.length)throw Error('请选择原模型 / Use original model');
+    // Snapshot the source in the checkpoint. Resume never needs to write back to it.
+    let plan;
+    if(req.rework){
+      const count=req.rework;
+      if(!Number.isInteger(count)||count<1||count>samples.length)throw Error('Invalid count');
+      const prompts=samples.map(x=>x.question);
+      const chosen=count===1?[prompts[Math.floor(Math.random()*prompts.length)]]:
+        require('./vector-sampler.cjs').sample(prompts,count);
+      plan=prepare({direction:req.direction},()=>chosen,true);
+      plan.originals=chosen.map(q=>samples.find(x=>x.question===q).answers[1]);
+    }else plan=rewritePlan(rt,req,{samples,styles:[req.direction]});
+    return {...plan,collect:true,partialOK:true,append:false,labels,seed:samples,
+      origin:{name:req.mixFrom,styles}};
+  }
   if(req.collect&&!req.append&&req.direction!==undefined)return rewritePlan(rt,req);
   if(req.append||req.batch){
     const {model,styles,samples,lengthAxis,labels}=readBatch(rt,req.append?req.name:req.batch);
@@ -426,6 +443,14 @@ function storeBatch(rt,name,model,plan,samples,runId='',partial=false){
     if(data.model!==model||JSON.stringify(data.styles)!==JSON.stringify(plan.styles)||!!data.lengthAxis!==!!plan.lengthAxis)
       throw Error('语料风格已更改 / Corpus styles changed');
   }else if(plan.append)throw Error('原语料已移除 / Original corpus removed');
+  if(plan.seed){
+    const merged=new Map(plan.seed.map(x=>[questionKey(x.question),x]));
+    if(exists)for(const item of data.samples)merged.set(questionKey(item.question),item);
+    for(const item of samples)merged.set(questionKey(item.question),item);
+    data.samples=[...merged.values()];
+    data.origin=plan.origin;
+    samples=[];
+  }
   const seen=new Set(data.samples.map(x=>questionKey(x.question)));
   for(const item of samples){
     const key=questionKey(item.question);
@@ -479,6 +504,31 @@ class Forge {
     const io={};
     checkpoints.attach(run,io);
     return saveProgress(this.rt,run,io);
+  }
+  async review({name,limit,ignore,length,save,hash,output}){
+    const file=this.batchFile(name);
+    const result=await require('./corpus-review.cjs').review(file,{limit,ignore,length,save,hash});
+    if(save){
+      const dest=label(output);
+      if(this.controller||this.pending().some(j=>j.collect&&j.name===dest))throw Error('任务占用 / Job running');
+      if(crypto.createHash('sha256').update(fs.readFileSync(this.batchFile(name))).digest('hex')!==hash)
+        throw Error('语料已变动，请重新评估 / Reopen the review');
+      const out=path.join(corpusDir(this.rt),dest+'.json');
+      if(fs.existsSync(out))throw Error('名称已存在 / Name already exists');
+      const tmp=out+'.'+crypto.randomUUID()+'.part';
+      try{
+        fs.writeFileSync(tmp,result.copy,{flag:'wx',mode:0o600,flush:true});
+        fs.copyFileSync(tmp,out,fs.constants.COPYFILE_EXCL);
+      }finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}
+      return dest;
+    }
+    return result;
+  }
+  mixInfo(name){
+    const {model,samples,styles}=readBatch(this.rt,name);
+    let fresh=0;
+    try{fresh=baselineRows(path.join(this.rt.root,'data','answers.json'),samples.map(x=>x.question)).size;}catch{}
+    return {model,count:samples.length,direction:styles[0],fresh:Math.min(fresh,512-samples.length)};
   }
   batchInfo(name){
     const {model,samples}=readBatch(this.rt,name);

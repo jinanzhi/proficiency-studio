@@ -171,7 +171,7 @@ test('length axis removes matching constraint and direct-only mode needs no reas
   assert.deepEqual(stylePrompt('x','q','a',false),[...history,{role:'user',content:'请改写刚才的回复。长度与原稿保持一致。直接给改写版。'}]);
   assert.deepEqual(stylePrompt('x','q','a',true),[...history,{role:'user',content:'请改写刚才的回复。直接给改写版。'}]);
   assert.ok(!stylePrompt('x','q','a',true).at(-1).content.includes('20%'));
-  assert.equal(validPair('1234','123456',false),false);
+  assert.equal(validPair('1234','123456',false),true);
   assert.equal(validPair('1234','123456',true),true);
   const {io,calls,signs,extractions}=mock();
   await calibrate(plan({lengthAxis:true,directOnly:true,second:false}),'demo',io);
@@ -267,7 +267,7 @@ test('portable corpus uses only the author for drafts, then the target for both 
 test('tolerate modest drift, keep length axis free and identify both list directions',()=>{
   const {corpusReason}=require('./vector-calibration.cjs');
   assert.equal(validPair('1234567890','12345678901234',false),true);
-  assert.equal(validPair('1234567890','123456789012345',false),false);
+  assert.equal(validPair('1234567890','123456789012345',false),true);
   assert.equal(validPair('short','a much longer response',true),true);
   assert.equal(corpusReason('访谈15人','访谈16人',0,{}),'');
   const opts={labels:['段落','列表']},list='- 一段文字\n- 二段文字',paragraph='一段文字，二段文字。';
@@ -301,7 +301,7 @@ test('each rejected authoring attempt starts fresh; stop at three and retain the
       if(current==='Q2'&&attempt===1)choice.finish_reason='length';
     }else{
       assert.deepEqual(body.messages,stylePrompt(current==='Q2'||current==='Q4'?'positive-style':'negative-style',current,draft));
-      choice.message.content=current==='Q3'||(current==='Q1'&&attempts.Q1<3)?'short':draft+'!';
+      choice.message.content=current==='Q3'||(current==='Q1'&&attempts.Q1<3)?draft:draft+'!';
     }
     return r;
   };
@@ -309,8 +309,8 @@ test('each rejected authoring attempt starts fresh; stop at three and retain the
   assert.deepEqual(attempts,{Q1:3,Q2:2,Q3:3,Q4:1});
   assert.deepEqual(samples.map(s=>s.question),['Q1','Q2','Q4']);
   assert.equal(calls.length,17);
-  assert.equal(saved[2].reason,'length');
-  assert.deepEqual(events.at(-1).reasons,{length:1});
+  assert.equal(saved[2].reason,'identical');
+  assert.deepEqual(events.at(-1).reasons,{identical:1});
   assert.equal(events.at(-1).done,events.at(-1).total);
   assert.ok(events.every((e,i)=>e.done<=e.total&&(!i||e.done>=events[i-1].done)));
 });
@@ -380,8 +380,10 @@ test('one direction rewrites each original once, trains rewritten minus baseline
   assert.equal(run.events.at(-1).total,2);
   for(const [i,p] of pairs.entries()){
     const base=samples.find(x=>x.question===p.question).answers[0];
-    assert.deepEqual(run.calls[i].messages,[{role:'user',content:p.question},{role:'assistant',content:base},
-      {role:'user',content:'新内部状态：亲切。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，直接输出回复。'}]);
+    const prefix=i?[...run.calls[i-1].messages,{role:'assistant',content:pairs[i-1].answers[0]}]:
+      [{role:'system',content:'新内部状态：亲切。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，'}];
+    assert.deepEqual(run.calls[i].messages,[...prefix,{role:'user',content:p.question},{role:'assistant',content:base},
+      {role:'user',content:'直接输出改写。'}]);
     assert.deepEqual(p.answers,['N',base]);
   }
   storeBatch(rt,'Warm','demo',plan,pairs);
@@ -399,4 +401,19 @@ test('one direction rewrites each original once, trains rewritten minus baseline
   });
   assert.deepEqual(decoded,pairs.flatMap(p=>p.answers));
   assert.equal(extract.extractions.length,1);
+});
+
+test('rewrite history resets on retry, language and context limit and omits reasoning',async()=>{
+  const {io}=mock(),requests=[];
+  const prompts=['第一题','第二题','What is rain?','What is wind?'];
+  const originals=['Original','B','C','D'.repeat(6000)];
+  io.post=async(route,body)=>{
+    assert.equal(body.cache_prompt,true);
+    requests.push(body.messages);
+    return {choices:[{finish_reason:'stop',message:{content:requests.length===2?'B':'Revised',reasoning_content:'private'}}]};
+  };
+  await calibrate({prompts,originals,modes:[true],styles:['Warm'],collect:true,partialOK:true,lengthAxis:true},'demo',io);
+  assert.deepEqual(requests.map(m=>m.length),[4,8,4,4,4]);
+  assert.ok(requests.every(m=>m.filter(x=>x.role==='system').length===1&&!JSON.stringify(m).includes('private')));
+  assert.equal(requests[3].at(-1).content,'Output only the rewrite.');
 });

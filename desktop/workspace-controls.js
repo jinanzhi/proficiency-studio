@@ -84,9 +84,105 @@ function applyTheme(p){
 }
 function applyPreferences(){applyTheme(state.preferences);updateQuickSummary();}
 function updateQuickSummary(){const el=$('#quickSummary');if(el){const level=Number(state.preferences.reasoningLevel||0),supported=modelProvider==='local'||state.preferences.reasoningProviders?.[modelProvider];el.textContent=level&&supported?getReasoningNames()[level]:t('参数');}}
+function askSettings(message){
+  return new Promise(resolve=>{
+    const dialog=document.createElement('dialog');
+    dialog.innerHTML=`<form method="dialog"><p>${esc(message)}</p><div class="dialog-actions"><button autofocus value="cancel">${t('取消')}</button><button class="primary" value="ok">${t('确认')}</button></div></form>`;
+    dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='ok');};
+    document.body.append(dialog);dialog.showModal();
+  });
+}
+addEventListener('DOMContentLoaded',()=>document.addEventListener('pointerdown',e=>{
+  const field=e.target;
+  if(e.button!==0||!field.matches('textarea:enabled,input:enabled:not([type=range],[type=file],[type=radio],[type=checkbox]),[contenteditable=true]'))return;
+  if(!document.hasFocus())api('window.focusEditor').catch(()=>{});
+  field.focus({preventScroll:true});
+},true));
+
+function controlHelp(key,hint='',disabled=false){
+  const notes={
+    temperature:['调低更稳定，调高更有变化。','Lower for consistency, higher for variety.'],
+    maxTokens:['一次最多生成多少内容。回答常被截断时可以调高。','Raise the output limit if replies get cut off.'],
+    reasoningLevel:['调高可留更多时间推理。','Higher levels allow more reasoning.'],
+    topP:['从累计概率达到这个值的候选中选词。调低更集中。','Lower to sample from a narrower pool of likely tokens.'],
+    minP:['按最可能词的概率筛选。调高会去掉更多冷门词。','Raise to filter out more unlikely tokens relative to the top choice.'],
+    repeatPenalty:['1 不惩罚。出现复读时稍微调高。','Start at 1. Raise slightly to reduce repetition.'],
+    presencePenalty:['调高会减少已出现的词，鼓励换用新词。','Raise to favor words not used yet.'],
+    xtcProbability:['每次选词时尝试跳过热门词的概率。0 关闭，0.5 约一半。','Chance of trying to skip likely choices. 0 is off, 0.5 is half the time.'],
+    xtcThreshold:['默认 0.1。至少两个候选达到阈值才跳过首选，达标的只保留概率最低的一项。','Default 0.1. With two or more qualifying tokens, skip the top choice and keep only the least likely qualifier.'],
+    'field-context':['对话能容纳的内容总量。越大越占内存。','Larger windows hold more conversation and use more memory.'],
+    'field-gpuPercent':['交给显卡的模型层比例。显存紧张时调低。','Lower to keep more model layers off the GPU.'],
+    sdCfgScale:['调高更贴合提示词。0 由模型决定。','Higher follows the prompt more closely. 0 is automatic.'],
+    mtpDraftMax:['每次提前猜几个词。猜错多时调低。','How many tokens to predict ahead. Lower if guesses often miss.'],
+    ubatchSize:['一次读入的提示词数量。内存紧张时调低。','Reduce the prompt processing batch to save memory.'],
+    vfModes:['选自动即可。只想改变直答或思考时的风格，可单独选一种。','Auto works for most models. Choose a single mode to sample just that style.'],
+    sd_taesd:['预览更快，细节可能少一些。','Faster decoding with slightly less detail.'],
+    sd_diffusion_fa:['让显卡更省内存。遇到绘图异常时可关掉。','Saves GPU memory. Turn off if images look wrong.'],
+    searchProvider:['内置搜索可直接用，其他服务需要对应的密钥。','Built-in search works immediately. Other providers need a key.'],
+    runtimeLora:['权重越高，适配器的风格越明显。','Higher weight makes the adapter style stronger.'],
+    'field-port':['本地推理服务的连接端口。端口冲突时再改。','Change the local inference port if it is already in use.'],
+    sdSpeedPreset:['用加速模型减少绘图步数。','Use a speed adapter to draw in fewer steps.'],
+    sdStylePreset:['给新图片默认套用一种画风。','Apply a style to new images by default.'],
+    runtimeFlash:['减少长对话的内存占用，量化缓存需要开启。','Saves memory on long chats and enables quantized cache.'],
+    sdSteps:['增加步数通常更慢，细节可能更丰富。','More steps may add detail but take longer.'],
+    sdClipSkip:['选择提示词编码层。按绘图模型建议设置。','Use the text encoder layer recommended for the model.'],
+    systemPrompt:['每次对话都带上的回答偏好。','Preferences included in every chat.']
+  };
+  const note=notes[key]?tr(...notes[key]):'';
+  const msg=[note,hint|| (disabled?tr('当前服务不可用','Unavailable for this provider'):'')].filter(Boolean).join(' ');
+  return msg?`<button type="button" class="setting-help" aria-label="${esc(msg)}" data-note="${esc(msg)}">!</button>`:'';
+}
+let helpBubble;
+function hideNote(){helpBubble?.remove();helpBubble=null;}
+function showNote(button){
+  hideNote();
+  const box=helpBubble=document.createElement('div');
+  box.className='setting-note';box.textContent=button.dataset.note;
+  (button.closest('dialog')||document.body).append(box);
+  const r=button.getBoundingClientRect();
+  box.style.left=Math.max(8,Math.min(innerWidth-box.offsetWidth-8,r.left-10))+'px';
+  box.style.top=Math.max(8,r.bottom+box.offsetHeight+8<innerHeight?r.bottom+6:r.top-box.offsetHeight-6)+'px';
+}
+addEventListener('DOMContentLoaded',()=>{
+for(const event of ['mouseover','focusin','click'])document.addEventListener(event,e=>{
+  if(e.target.matches?.('.setting-help')){e.preventDefault();showNote(e.target);}
+  else if(event!=='mouseover')hideNote();
+},true);
+for(const event of ['mouseout','focusout','scroll','close','keydown'])document.addEventListener(event,()=>{if(helpBubble)hideNote();},true);
+
+});
+function compactNotes(root){
+  for(const el of root.querySelectorAll('.settings-muted:not([id]):is(p,div),.field small:not([id]),p.item-sub:not([id]),.tool-description,#kvHint,#softAcceptDescription,#mtpHint')){
+    if(el.childElementCount||!el.textContent.trim()||el.closest('button'))continue;
+    const anchor=el.previousElementSibling?.querySelector('#autoCompact')?el.previousElementSibling.querySelector('h3'):el.id==='kvHint'?root.querySelector('label[for="runtimeKv"]'):el.id==='softAcceptDescription'?el.parentElement.querySelector('legend'):el.previousElementSibling;
+    if(!anchor)continue;
+    if(!el.noteButton){
+      const button=document.createElement('button');
+      button.type='button';button.className='setting-help';button.textContent='!';
+      if(anchor.matches('h3,legend,.panel-head-row,.item-title'))anchor.append(button);
+      else if(anchor.matches('label,.vf-files'))(anchor.querySelector('label')||anchor).prepend(button);
+      else anchor.after(button);
+      el.hidden=true;el.noteButton=button;
+    }
+    el.noteButton.dataset.note=el.textContent;
+    el.noteButton.setAttribute('aria-label',el.textContent);
+  }
+  for(const key of ['searchProvider','runtimeLora','field-port','sdSpeedPreset','sdStylePreset','mtpDraftMax','ubatchSize','runtimeFlash','sdClipSkip','sdSteps','systemPrompt']){
+    const input=root.querySelector('#'+key);
+    if(!input||input.dataset.help)continue;
+    input.dataset.help='1';
+    const label=input.closest('.provider-row')?.querySelector('.item-title')||root.querySelector('label[for="'+key+'"]')||input.closest('label')||input.previousElementSibling;
+    label?.insertAdjacentHTML(label.matches('.panel-heading,.item-title')?'beforeend':'afterend',controlHelp(key));
+  }
+}
+addEventListener('DOMContentLoaded',()=>{
+const settingsRoot=document.getElementById('settingsView');
+if(settingsRoot)new MutationObserver(()=>compactNotes(settingsRoot)).observe(settingsRoot,{childList:true,subtree:true});
+compactNotes(settingsRoot);
+});
 function rangeControl({id,label,value,min,max,step=1,scale,labels,unit='',hint='',key=id,disabled=false}){
   const number=Number(value),position=scale?Math.max(0,scale.reduce((best,n,i)=>Math.abs(n-number)<Math.abs(scale[best]-number)?i:best,0)):number;
-  return `<div class="range-control ${disabled?'disabled':''}" data-control="${id}" data-key="${key}" ${scale?`data-scale='${JSON.stringify(scale)}'`:''} ${labels?`data-labels='${JSON.stringify(labels)}'`:''} data-min="${min}" data-max="${max}" data-unit="${unit}"><div class="range-heading"><label for="${id}Slider">${label}</label>${labels?`<output id="${id}Value">${labels[number]||labels[0]}</output>`:`<div class="number-wrap"><input id="${id}" type="number" aria-label="${esc(tr(label+'数值',label+' value'))}" min="${min}" max="${max}" step="${step}" value="${number}" ${disabled?'disabled':''}>${unit?`<span>${unit}</span>`:''}</div>`}</div><input id="${id}Slider" class="range-slider" type="range" min="${scale?0:min}" max="${scale?scale.length-1:max}" step="${scale||labels?1:step}" value="${position}" aria-label="${esc(label)}" ${disabled?'disabled':''}><div class="range-scale">${labels?labels.map(n=>`<span>${n}</span>`).join(''):`<span>${min.toLocaleString()}${unit?' '+unit:''}</span><span>${max.toLocaleString()}${unit?' '+unit:''}</span>`}</div>${hint?`<div class="control-hint">${hint}</div>`:''}</div>`;
+  return `<div class="range-control ${disabled?'disabled':''}" data-control="${id}" data-key="${key}" ${scale?`data-scale='${JSON.stringify(scale)}'`:''} ${labels?`data-labels='${JSON.stringify(labels)}'`:''} data-min="${min}" data-max="${max}" data-unit="${unit}"><div class="range-heading"><label for="${id}Slider"><span>${label}</span></label>${controlHelp(key,hint,disabled)}${labels?`<output id="${id}Value">${labels[number]||labels[0]}</output>`:`<div class="number-wrap"><input id="${id}" type="number" aria-label="${esc(tr(label+'数值',label+' value'))}" min="${min}" max="${max}" step="${step}" value="${number}" ${disabled?'disabled':''}>${unit?`<span>${unit}</span>`:''}</div>`}</div><input id="${id}Slider" class="range-slider" type="range" min="${scale?0:min}" max="${scale?scale.length-1:max}" step="${scale||labels?1:step}" value="${position}" aria-label="${esc(label)}" ${disabled?'disabled':''}><div class="range-scale">${labels?labels.map(n=>`<span>${n}</span>`).join(''):`<span>${min.toLocaleString()}${unit?' '+unit:''}</span><span>${max.toLocaleString()}${unit?' '+unit:''}</span>`}</div></div>`;
 }
 function bindRanges(scope,onChange,onPreview){
   scope.querySelectorAll('[data-control]').forEach(group=>{
@@ -111,9 +207,9 @@ const tokenScale=[128,256,512,1024,2048,4096,8192,16384,32768,65536,131072];
 function generationControls(prefix=''){
   const p=state.preferences,cloudReasoning=modelProvider!=='local'&&!!p.reasoningProviders?.[modelProvider];return rangeControl({id:prefix+'temperature',key:'temperature',label:t('温度'),value:p.temperature??.7,min:0,max:2,step:.05,disabled:cloudReasoning,hint:cloudReasoning?t('当前思考模型使用服务默认温度'):''})+rangeControl({id:prefix+'maxTokens',key:'maxTokens',label:t('最大生成长度'),value:p.maxTokens||2048,min:128,max:131072,step:1,scale:tokenScale,unit:'tokens'})+reasoningControl(prefix+'reasoningLevel');
 }
-const defaultGenerationParams={temperature:.7,maxTokens:2048,topP:.95,minP:.05,repeatPenalty:1.0,presencePenalty:0,reasoningLevel:0};
+const defaultGenerationParams={temperature:.7,maxTokens:2048,topP:.95,minP:.05,repeatPenalty:1.0,presencePenalty:0,xtcProbability:0,xtcThreshold:.1,reasoningLevel:0};
 function currentGenerationParams(p=state.preferences){
-  return {temperature:Number(p.temperature??.7),maxTokens:Number(p.maxTokens||2048),topP:Number(p.topP??.95),minP:Number(p.minP??.05),repeatPenalty:Number(p.repeatPenalty??1.0),presencePenalty:Number(p.presencePenalty??0),reasoningLevel:Number(p.reasoningLevel||0)};
+  return {temperature:Number(p.temperature??.7),maxTokens:Number(p.maxTokens||2048),topP:Number(p.topP??.95),minP:Number(p.minP??.05),repeatPenalty:Number(p.repeatPenalty??1.0),xtcProbability:Number(p.xtcProbability??0),xtcThreshold:Number(p.xtcThreshold??.1),presencePenalty:Number(p.presencePenalty??0),reasoningLevel:Number(p.reasoningLevel||0)};
 }
 function isPresetModified(p=state.preferences){
   const cur=(p.generationPresets||[]).find(x=>x.id===p.activeGenerationPreset);
@@ -134,7 +230,7 @@ async function applyGenerationPreset(presetId){
 }
 function renderGenerationSettings(){
   const p=state.preferences;
-  $('#settingsView').innerHTML=settingsFrame('general',`<div class="setting-panel"><div class="panel-heading">${icon('sliders-horizontal')}<h3>${esc(t('生成参数'))}</h3><button class="text-button" id="resetGeneration">${esc(t('恢复默认'))}</button></div>${presetBarHtml(p)}${generationControls()}<div class="control-divider"></div>${rangeControl({id:'topP',label:'Top P',value:p.topP??.95,min:0,max:1,step:.01,disabled:modelProvider!=='local'&&!!p.reasoningProviders?.[modelProvider]})}<details class="advanced-parameters"><summary>${esc(t('本地采样参数'))} ${icon('chevron-down',14)}</summary>${rangeControl({id:'minP',label:t('最小采样概率 · Min P'),value:p.minP??.05,min:0,max:1,step:.01,disabled:modelProvider!=='local'})}${rangeControl({id:'repeatPenalty',label:t('重复惩罚'),value:p.repeatPenalty??1.0,min:1,max:2,step:.05,disabled:modelProvider!=='local'})}${rangeControl({id:'presencePenalty',label:t('存在惩罚 · Presence Penalty'),value:p.presencePenalty??0,min:0,max:2,step:.05,disabled:modelProvider!=='local',hint:t('默认 0，不再暗中注入；Qwen4 建议保持 0 防跨语种串词')})}</details></div><div class="setting-panel"><div class="panel-heading">${icon('message-square')}<h3>${esc(t('默认指令'))}</h3></div><textarea id="systemPrompt" placeholder="${esc(t('设置回答的风格和偏好…'))}">${esc(p.systemPrompt||'')}</textarea></div><div class="setting-panel"><div class="setting-row"><div><h3>${esc(t('上下文管理'))}</h3><p class="settings-muted">${esc(t('接近容量时生成历史摘要；原始消息完整保留。单条超长消息或附件需要拆分。'))}</p></div><label class="toggle"><input id="autoCompact" type="checkbox" ${p.autoCompact!==false?'checked':''}><span></span></label></div><p class="settings-muted">${esc(t('本地容量使用模型管理中的上下文长度；云端容量在模型服务中设置。用量按保守估算提前触发。'))}</p></div><details class="setting-panel settings-fold"><summary>${esc(t('快捷键速查'))}</summary><div class="fold-body"><div class="shortcut-row"><span>${esc(t('新建对话'))}</span><kbd>Ctrl N</kbd></div><div class="shortcut-row"><span>${esc(t('搜索会话'))}</span><kbd>Ctrl K</kbd></div><div class="shortcut-row"><span>${esc(t('设置 (Ctrl ,)'))}</span><kbd>Ctrl ,</kbd></div><div class="shortcut-row"><span>${esc(t('发送 / 换行'))}</span><kbd>Enter / Shift Enter</kbd></div><div class="shortcut-row"><span>${esc(t('中止当前生成'))}</span><kbd>Esc</kbd></div></div></details>`);
+  $('#settingsView').innerHTML=settingsFrame('general',`<div class="setting-panel"><div class="panel-heading">${icon('sliders-horizontal')}<h3>${esc(t('生成参数'))}</h3><button class="text-button" id="resetGeneration">${esc(t('恢复默认'))}</button></div>${presetBarHtml(p)}<div class="sampling-grid">${generationControls()}${rangeControl({id:'topP',label:'Top P',value:p.topP??.95,min:0,max:1,step:.01,disabled:modelProvider!=='local'&&!!p.reasoningProviders?.[modelProvider]})}${rangeControl({id:'minP',label:t('最小采样概率 · Min P'),value:p.minP??.05,min:0,max:1,step:.01,disabled:modelProvider!=='local'})}${rangeControl({id:'repeatPenalty',label:t('重复惩罚'),value:p.repeatPenalty??1.0,min:1,max:2,step:.05,disabled:modelProvider!=='local'})}${rangeControl({id:'presencePenalty',label:t('存在惩罚 · Presence Penalty'),value:p.presencePenalty??0,min:0,max:2,step:.05,disabled:modelProvider!=='local'})}${rangeControl({id:'xtcProbability',label:tr('XTC 触发概率','XTC probability'),value:p.xtcProbability??0,min:0,max:1,step:.01,disabled:modelProvider!=='local'})}${rangeControl({id:'xtcThreshold',label:tr('XTC 阈值','XTC threshold'),value:p.xtcThreshold??.1,min:0,max:.5,step:.01,disabled:modelProvider!=='local'})}</div></div><div class="setting-panel"><div class="panel-heading">${icon('message-square')}<h3>${esc(t('默认指令'))}</h3></div><textarea id="systemPrompt" placeholder="${esc(t('设置回答的风格和偏好…'))}">${esc(p.systemPrompt||'')}</textarea></div><div class="setting-panel"><div class="setting-row"><div><h3>${esc(t('上下文管理'))}</h3><p class="settings-muted">${esc(t('接近容量时生成历史摘要；原始消息完整保留。单条超长消息或附件需要拆分。'))}</p></div><label class="toggle"><input id="autoCompact" type="checkbox" ${p.autoCompact!==false?'checked':''}><span></span></label></div><p class="settings-muted">${esc(t('本地容量使用模型管理中的上下文长度；云端容量在模型服务中设置。用量按保守估算提前触发。'))}</p></div><details class="setting-panel settings-fold"><summary>${esc(t('快捷键速查'))}</summary><div class="fold-body"><div class="shortcut-row"><span>${esc(t('新建对话'))}</span><kbd>Ctrl N</kbd></div><div class="shortcut-row"><span>${esc(t('搜索会话'))}</span><kbd>Ctrl K</kbd></div><div class="shortcut-row"><span>${esc(t('设置 (Ctrl ,)'))}</span><kbd>Ctrl ,</kbd></div><div class="shortcut-row"><span>${esc(t('发送 / 换行'))}</span><kbd>Enter / Shift Enter</kbd></div><div class="shortcut-row"><span>${esc(t('中止当前生成'))}</span><kbd>Esc</kbd></div></div></details>`);
   bindRanges($('#settingsView'),guarded(async(key,value)=>{await persistControls({[key]:value});const btn=$('#updatePresetBtn');const sel=$('#presetSelect');const dirty=isPresetModified();if(btn){btn.classList.toggle('primary',dirty);btn.textContent=dirty?t('保存修改'):t('更新预设');}if(sel&&state.preferences.activeGenerationPreset){const opt=[...sel.options].find(o=>o.value===state.preferences.activeGenerationPreset);const item=(state.preferences.generationPresets||[]).find(x=>x.id===state.preferences.activeGenerationPreset);if(opt&&item)opt.textContent=item.name+(dirty?t('（已修改）'):'');}}));
   let editorMode='';
   const openEditor=(mode,initial='')=>{editorMode=mode;$('#presetEditor').hidden=false;$('#presetNameInput').value=initial;$('#presetNameInput').focus();$('#presetNameInput').select();};

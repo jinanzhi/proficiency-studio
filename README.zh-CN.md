@@ -4,6 +4,8 @@
 
 # Proficiency Studio（熟练度系统）
 
+[下载 Windows x64 安装包](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.1.0/Proficiency-Studio-Setup-1.1.0-x64.exe)
+
 **把 35B MoE 本地大模型、SDXL 生图、Office 办公套件、混合 RAG 与浏览器自动化，塞进一台消费级轻薄本的零打包 AI 工作台。**
 
 *Zero-bundler Electron · Multi-Engine `llama.cpp` + `stable-diffusion.cpp` · Local-First & OpenAI-Compatible · 中英双语*
@@ -59,7 +61,33 @@
 
 ---
 
-## 5 分钟上手指南
+## Windows 一键安装
+
+[下载 Windows x64 安装包](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.1.0/Proficiency-Studio-Setup-1.1.0-x64.exe) · [版本与 SHA-256](https://github.com/jinanzhi/proficiency-studio/releases/latest) · [macOS 与源码启动](#源码启动)
+
+双击安装到当前账户，从桌面打开「熟练度系统」。安装包未签名，可在 PowerShell 中用 `Get-FileHash .\Proficiency-Studio-Setup-1.1.0-x64.exe` 对照发布页。安装版已含 Electron 和本地数据库，无需另装 Node.js 或编译器。macOS 目前为社区验证态。
+
+### 必须准备
+
+打开工作台无需其他下载。聊天任选一种方式。
+
+- **云端**　在模型服务中填写兼容 OpenAI 的 API 地址、密钥和模型 ID，选择该模型即可。
+- **本地**　打开「模型管理 → 本地模型库 → 打开资源目录」。以下路径都从这个目录开始。引擎和模型各选一个。
+
+| 资源 | 推荐下载 | 放置位置 |
+| --- | --- | --- |
+| llama.cpp 引擎 | [Windows CPU 通用版](https://github.com/ggml-org/llama.cpp/releases/download/b13358/llama-b13358-bin-win-cpu-x64.zip) 或 [Vulkan 核显版](https://github.com/ggml-org/llama.cpp/releases/download/b13358/llama-b13358-bin-win-vulkan-x64.zip)，[其他平台](https://github.com/ggml-org/llama.cpp/releases) | 将同一压缩包里的程序和动态库一起解压到 `apps/llama/`，直接看到 `apps/llama/llama-server.exe`，不要多套一层目录 |
+| GGUF 聊天模型 | [Qwen3 0.6B Q8_0 直下](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf) · [模型说明](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF) | `models/Qwen3-0.6B-Q8_0.gguf`，也可用「导入 GGUF」。分片模型放齐所有分片 |
+
+重新进入模型管理，选择模型并保存应用。CPU 版把 GPU 加速比例调到 0。先发“你好”检查连接。小模型适合试运行，复杂办公建议使用工具调用能力更好的模型。
+
+### 建议按需下载
+
+- **Word、Excel、PPT、PDF**　安装 [Python 3.12](https://www.python.org/downloads/windows/)，在终端执行 `py -3.12 -m pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf`。库装进 Python 环境即可。多个 Python 并存时把用户环境变量 `PROFICIENCY_PYTHON` 设为该解释器完整路径，重启工作台。便携解释器也可放到 `apps/python/tools/python.exe`。执行模式下启用 Python，试试“生成一份含合计公式的 Excel 销售表”。程序自动检查每次输出中前 8 个小于 32 MiB 的办公文件。检查包含结构、公式和版式提示。Excel 公式值请用 Excel 或 [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/) 重算。
+- **本地绘图**　[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/releases) 解压到 `apps/sd/`，保留动态库和 `sd-cli.exe`。[SDXL 模型示例](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/tree/main) 放到 `models/sd/`，画风 LoRA 放到 `models/sd_loras/`。
+- **知识库**　[嵌入模型示例](https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF) 放到 `models/embedding/`。纯聊天可跳过。
+
+## 源码启动
 
 ### 环境要求
 - **Node.js 22.13+**（测试套件使用内置 `node:sqlite`）与 `npm`
@@ -95,7 +123,7 @@ npm start
 
 | 路线 | 准备内容 | 推荐立刻试一句 |
 | :--- | :--- | :--- |
-| **1. 零门槛体验（1 分钟）** | 在设置里填入任意 OpenAI 兼容 API（自动跟随系统代理），装好 Office 依赖 `pip install python-docx openpyxl python-pptx matplotlib pillow` | *「帮我生成一个可交互的季度复盘 HTML 看板」* 或 *「把这份长文档的关键数据整理成带公式的 Excel」* |
+| **1. 零门槛体验（1 分钟）** | 在设置里填入任意 OpenAI 兼容 API（自动跟随系统代理），装好 Office 依赖 `pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf` | *「帮我生成一个可交互的季度复盘 HTML 看板」* 或 *「把这份长文档的关键数据整理成带公式的 Excel」* |
 | **2. 消费级本机满血（推荐）** | 将 `llama-server` 放入 `apps/llama/`，把 `.gguf` 模型放入 `models/`（分片模型放齐后选第一片）；可选将配套草稿头放入 `models/drafters/`、控制向量放入 `control_vectors/` | 体验本地 35B MoE 懒加载 + 投机解码 + 一键开关 Control Vector |
 | **3. 全能创作工作台** | 放入 `sd-cli`（`apps/sd/`）与 SDXL 权重（`models/sd/`）；放入 CPU Embedding 模型（`models/embedding/`）；装 `pip install playwright` | *「画一张赛博雨夜概念图，再基于上一张把光影调暖并高清重绘」*、*「检索我的本地知识库并整理方案」* |
 
@@ -157,7 +185,7 @@ flowchart LR
 | :--- | :--- | :--- |
 | **本地生图** | `sd_paint_png` | `apps/sd/sd-cli` + `models/sd/*.safetensors`（可选 `models/sd_loras/`） |
 | **联网查资料** | `web_search`, `fetch_webpage` | 开箱可用（内置多源并发搜索 + RAG 去噪深读） |
-| **Python 与办公套件** | `run_python` | `<python> -m pip install python-docx openpyxl python-pptx matplotlib pillow` |
+| **Python 与办公套件** | `run_python` | `<python> -m pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf` |
 | **SVG / HTML 预览** | 内置交互卡片 + `show_file` | 开箱可用 |
 | **长附件无损翻阅** | `list_attachments`, `search_attachment`, `read_attachment_chunks`, `inspect_attachment_image` | 开箱可用（仅限当前会话原文分片检索） |
 | **终端与文件脚手架** | `run_powershell` / `run_shell`, `read_file`, `edit_file`, `search_files`, `manage_files`, `update_multistep_todo` | 开箱可用（只读放行、写删审批、删除进回收站） |

@@ -4,6 +4,8 @@
 
 # Proficiency Studio
 
+[Download the Windows x64 installer](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.1.0/Proficiency-Studio-Setup-1.1.0-x64.exe)
+
 **Run 35B MoE local LLMs, SDXL image generation, Office document kits, hybrid RAG, and browser automation in one zero-bundler Electron workbench—engineered for consumer laptops.**
 
 *Zero-Bundler Electron · Multi-Engine `llama.cpp` + `stable-diffusion.cpp` · Local-First & OpenAI-Compatible · Bilingual UI*
@@ -59,7 +61,33 @@ Includes a sandboxed Python 3 runtime with bundled kits (`office_kit`, `svg_kit`
 
 ---
 
-## 5-Minute Quick Start
+## One-click Windows setup
+
+[Download the Windows x64 installer](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.1.0/Proficiency-Studio-Setup-1.1.0-x64.exe) · [Release and SHA-256](https://github.com/jinanzhi/proficiency-studio/releases/latest) · [macOS and source setup](#source-setup)
+
+Run the installer for your Windows account and launch 熟练度系统 from the desktop. This build is unsigned. Compare `Get-FileHash .\Proficiency-Studio-Setup-1.1.0-x64.exe` with the release checksum. Electron and SQLite are bundled. No Node.js or compiler installation is needed. macOS is currently community-tested.
+
+### Required
+
+The app opens without extra downloads. Choose one chat backend.
+
+- **Cloud** — Add an OpenAI-compatible API URL, key and model ID under Model Providers, then select the model.
+- **Local** — Under Model Management, select **Open resource folder** in the local library. All paths below are relative to that folder. Pick one engine and one model.
+
+| Resource | Suggested download | Destination |
+| --- | --- | --- |
+| llama.cpp | [Windows CPU](https://github.com/ggml-org/llama.cpp/releases/download/b13358/llama-b13358-bin-win-cpu-x64.zip), [Windows Vulkan for integrated graphics](https://github.com/ggml-org/llama.cpp/releases/download/b13358/llama-b13358-bin-win-vulkan-x64.zip) or [other platforms](https://github.com/ggml-org/llama.cpp/releases) | Extract the executable and its matching libraries together. The path must be `apps/llama/llama-server.exe` without an extra nested folder. |
+| GGUF chat model | [Qwen3 0.6B Q8_0 direct download](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/main/Qwen3-0.6B-Q8_0.gguf) · [Model card](https://huggingface.co/Qwen/Qwen3-0.6B-GGUF) | `models/Qwen3-0.6B-Q8_0.gguf` or use Import GGUF. Keep all shards together. |
+
+Reopen Model Management, select the model, save and apply. Set GPU acceleration to zero for CPU builds. Send “Hello” to check connectivity. For complex office work choose a stronger tool-calling model.
+
+### Recommended extras
+
+- **Word, Excel, PowerPoint and PDF** — Install [Python 3.12](https://www.python.org/downloads/windows/) and run `py -3.12 -m pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf`. Install packages into that environment. For multiple interpreters, point the user environment variable `PROFICIENCY_PYTHON` at the executable and restart. A portable interpreter can also live at `apps/python/tools/python.exe`. Enable Python in execution mode and ask for a sales spreadsheet with a SUM formula. Automatic checks cover up to eight Office outputs under 32 MiB each per run. Recalculate formulas in Excel or [LibreOffice](https://www.libreoffice.org/download/download-libreoffice/).
+- **Image generation** — Extract [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/releases) with its libraries into `apps/sd/` alongside `sd-cli.exe`. Put [SDXL weights](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/tree/main) in `models/sd/` and style adapters in `models/sd_loras/`.
+- **Knowledge base** — Put an [embedding GGUF](https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF) in `models/embedding/`. Optional for chat.
+
+## Source setup
 
 ### Prerequisites
 - **Node.js 22.13+** (required for built-in `node:sqlite` in tests) & `npm`
@@ -95,7 +123,7 @@ npm start
 
 | Path | What to Set Up | Try Asking |
 | :--- | :--- | :--- |
-| **1. Zero-Friction Start (1 min)** | Add any OpenAI-compatible API in Settings (automatically respects system proxy) + `pip install python-docx openpyxl python-pptx matplotlib pillow` | *"Build an interactive HTML quarterly dashboard"* or *"Turn this long report into a formatted Excel workbook with formulas"* |
+| **1. Zero-Friction Start (1 min)** | Add any OpenAI-compatible API in Settings (automatically respects system proxy) + `pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf` | *"Build an interactive HTML quarterly dashboard"* or *"Turn this long report into a formatted Excel workbook with formulas"* |
 | **2. Consumer Local LLM (Recommended)** | Drop `llama-server` into `apps/llama/` and a `.gguf` model into `models/` (for split shards, put all shards together and pick shard 1); optionally add drafters (`models/drafters/`) and control vectors (`control_vectors/`) | Experience lazy-loaded 35B MoE + speculative decoding + per-model Control Vector toggling |
 | **3. Full Creative Workbench** | Add `sd-cli` (`apps/sd/`) + SDXL checkpoint (`models/sd/`); add a CPU embedding model (`models/embedding/`); install `pip install playwright` | *"Paint a rainy cyberpunk street, then warm up the lighting from the last image and upscale 1.5x"* or *"Search my local KB and draft a summary"* |
 
@@ -157,7 +185,7 @@ Missing optional engines or packages automatically hide the corresponding tool o
 | :--- | :--- | :--- |
 | **Local Image Gen** | `sd_paint_png` | `apps/sd/sd-cli` + `models/sd/*.safetensors` (optional `models/sd_loras/`) |
 | **Web Research** | `web_search`, `fetch_webpage` | Ready out of the box (concurrent search + RAG denoising & deep reading) |
-| **Python & Office Kits** | `run_python` | `<python> -m pip install python-docx openpyxl python-pptx matplotlib pillow` |
+| **Python & Office Kits** | `run_python` | `<python> -m pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf` |
 | **SVG / HTML Preview** | Inline interactive cards + `show_file` | Ready out of the box |
 | **Long Attachment Reader** | `list_attachments`, `search_attachment`, `read_attachment_chunks`, `inspect_attachment_image` | Ready out of the box (lossless session-scoped chunk reading) |
 | **Shell & File Guardrails** | `run_powershell` / `run_shell`, `read_file`, `edit_file`, `search_files`, `manage_files`, `update_multistep_todo` | Ready out of the box (read-only auto-allowed, write/delete approval, trash) |

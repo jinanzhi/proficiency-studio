@@ -360,7 +360,7 @@ function setupWorkspace(root,runtime){
               if(result?.ok!==false&&_allFiles.length)for(const f of _allFiles)if(f?.tag){
                 if(/\.(png|jpe?g|webp|gif)$/i.test(f.name||"")){
                   const imgItem={ok:true,path:f.path,name:f.name,markdown:`![${f.name}](local-file://${encodeURIComponent(f.path)})`};
-                  const iIdx=producedImages.findIndex(x=>x.path===f.path||x.name===f.name);
+                  const iIdx=producedImages.findIndex(x=>x.path===f.path);
                   if(iIdx>=0)producedImages[iIdx]=imgItem;else producedImages.push(imgItem);
                   continue;
                 }
@@ -389,7 +389,8 @@ function setupWorkspace(root,runtime){
                     }
                   }catch{}
                 }
-                const ext=(f.name||"").match(/\.(pptx|docx|xlsx)$/i)?.[1]?.toLowerCase();const idx=producedFiles.findIndex(x=>x.name===f.name||(ext&&(x.name||"").toLowerCase().endsWith("."+ext)));if(idx>=0)producedFiles[idx]=f;else producedFiles.push(f);
+                const idx=producedFiles.findIndex(x=>x.path===f.path);
+                if(idx>=0)producedFiles[idx]=f;else producedFiles.push(f);
               }
               if(canonicalToolName(tc.function.name)==="generate_image"&&result?.ok&&result?.path&&result?.markdown)producedImages.push(result);
               if(result?.ok&&result?.markdown&&tc.function.name==="render_svg"){const idx=producedSvgs.findIndex(x=>x.title===result.title);if(idx>=0)producedSvgs[idx]=result;else producedSvgs.push(result);}
@@ -487,20 +488,11 @@ function setupWorkspace(root,runtime){
             finalContent="> ⚠️ 工具已有返回，但模型未返回正文；操作是否成功请查看工具结果。请重新发送或切换模型重试。";
           }
         }
-        finalContent=finalContent.replace(/\[tool-file:([^|\]]+)\|([^\]]+)\]/g,(m,enc)=>{
-          try{const fp=decodeURIComponent(enc);if(fs.existsSync(fp))return m;}catch{}
-          return '';
-        });
-        finalContent=finalContent.replace(/!\[[^\]]*\]\((?:local-file:\/\/|file:\/\/\/)([^)]+)\)/gi,(m,enc)=>{
-          try{const fp=decodeURIComponent(enc).replace(/^file:\/\/\/*/i,'');if(fp&&fs.existsSync(fp))return m;}catch{}
-          return '';
-        });
         for(const f of producedFiles){
           if(!finalContent.includes(f.tag))finalContent+=`\n\n${f.tag}`;
         }
         for(const img of producedImages){
-          const enc=encodeURIComponent(img.path);
-          if(!finalContent.includes(enc)&&!finalContent.includes(img.path))finalContent+=`\n\n${img.markdown}`;
+          if(!finalContent.includes(img.markdown))finalContent+=`\n\n${img.markdown}`;
         }
         for(const svgItem of producedSvgs){
           const hasFullSvg=finalContent.includes('<svg')&&!/<svg[\s>][\s\S]*?\.\.\.[\s\S]*?<\/svg>/i.test(finalContent);
@@ -547,7 +539,10 @@ function setupWorkspace(root,runtime){
             });
           }
         }
-        content=finalContent;reasoning=finalReasoning;
+        content=require('./markdown-renderer.js').normalizeLocalCards(finalContent,fp=>{
+          try{return fs.statSync(fp).isFile();}catch{return false;}
+        }).trimEnd();
+        reasoning=finalReasoning;
         if(failedTools.size||pendingToolGuides.size||pendingImageGuide)failure='部分工具未完成，请查看执行记录';
       }catch(e){if(!controller.signal.aborted)failure=e.message;}
       finally{try{if(task.steps.length||task.pending?.length){task.status=controller.signal.aborted?'interrupted':failure?'error':paused||task.pending?.length?'paused':'done';task.visible=!!(task.planned||task.rounds>=2||controller.signal.aborted||failure||task.steps.some(x=>!x.ok));store.taskProgress(id,task.visible?task:null);}else if(task.current||previous){store.taskProgress(id,null);}const savedContent=(failure&&!String(content||'').trim())?`[error] ${failure}`:content;store.finishMessage(answerId,savedContent,reasoning,controller.signal.aborted?'interrupted':failure?'error':'done');}catch(err){failure=failure||'保存消息失败：'+err.message;}finally{release();}
@@ -602,7 +597,14 @@ function setupWorkspace(root,runtime){
       else if(action==='vectors.list')data=workshop.list(runtime,value.model);
       else if(action==='vectors.rename')workshop.rename(runtime,value);
       else if(action==='vectors.snapshot')data=forge.snapshot(value.id);
+      else if(action==='vectors.review')data=await forge.review(value);
+      else if(action==='vectors.mixInfo')data=forge.mixInfo(value.name);
       else if(action==='vectors.batchInfo')data=forge.batchInfo(value.name);
+      else if(action==='vectors.locateBaseline'){
+        const file=path.join(runtime.root,'data','answers.json');
+        data=!!fs.lstatSync(file,{throwIfNoEntry:false})?.isFile();
+        if(data)shell.showItemInFolder(file);
+      }
       else if(action==='vectors.presetCount')data=workshop.baselineCount(runtime);
       else if(action==='vectors.batches')data=forge.batches();
       else if(action==='vectors.corpusFolder'){
@@ -687,6 +689,12 @@ function setupWorkspace(root,runtime){
       }
       else if(action==='runtime.download')data=await runtime.download(value);
       else if(action==='runtime.cancel'){runtime.jobs.get(value)?.controller.abort();}
+      else if(action==='runtime.openResources'){
+        for(const part of ['apps/llama','models'])fs.mkdirSync(path.join(root,part),{recursive:true});
+        const error=await shell.openPath(root);
+        if(error)throw Error(error);
+        data=true;
+      }
       else if(action==='runtime.import'){
         const result=await dialog.showOpenDialog(window,{title:store.getPreferences().language==='en'?'Import Model':'导入模型',filters:[{name:store.getPreferences().language==='en'?'GGUF Model':'GGUF 模型',extensions:['gguf']}],properties:['openFile','multiSelections']});
         if(!result.canceled)fs.mkdirSync(path.join(root,'models'),{recursive:true});
@@ -750,6 +758,7 @@ function setupWorkspace(root,runtime){
       else if(action==='folder.open'){const project=store.snapshot().projects.find(p=>p.id===value);if(!project?.folder)throw Error('项目尚未关联文件夹');const error=await shell.openPath(project.folder);if(error)throw Error(error);}
       else if(action==='session.export'){const session=store.session(value);const r=await dialog.showSaveDialog(window,{defaultPath:session.title.replace(/[<>:"/\\|?*]/g,'_')+'.md',filters:[{name:'Markdown',extensions:['md']}]});if(!r.canceled)await fs.promises.writeFile(r.filePath,'# '+session.title+'\n\n'+session.messages.map(m=>'## '+(m.role==='user'?(store.getPreferences().language==='en'?'You':'你'):(store.getPreferences().language==='en'?'Assistant':'助手'))+'\n\n'+m.content).join('\n\n'));data=!r.canceled;}
       else if(action==='window.titleBarOverlay'){data=true;}
+      else if(action==='window.focusEditor'){if(window?.isFocused())window.webContents.focus();data=true;}
       else if(action==='window.minimize'){if(window&&!window.isDestroyed())window.minimize();data=true;}
       else if(action==='window.maximize'){if(window&&!window.isDestroyed()){if(window.isMaximized())window.unmaximize();else window.maximize();data={maximized:window.isMaximized()};}}
       else if(action==='window.close'){if(window&&!window.isDestroyed())window.close();data=true;}
