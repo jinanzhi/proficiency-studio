@@ -6,6 +6,12 @@
 
 [Windows x64 installer](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.1/Proficiency-Studio-Setup-1.2.1-x64.exe) · [Setup and model downloads](docs/setup.md) · [Run from source](docs/development.md) · [Release notes](CHANGELOG.md)
 
+[![Windows CI](https://github.com/jinanzhi/proficiency-studio/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jinanzhi/proficiency-studio/actions/workflows/ci.yml) [![MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+![Model settings in Proficiency Studio](docs/studio.png)
+
+[Check the Windows download](docs/windows-release.md) · [Build the Vulkan engine](https://github.com/jinanzhi/igpu-moe-speculative-opt/blob/main/patches/STUDIO.md) for live control vectors and early KV checkpoints during tool calls.
+
 ## Engineering highlights
 
 | Problem | Implementation | Code |
