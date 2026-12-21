@@ -210,3 +210,13 @@ test('page key events stay in the managed browser and missing keys do not submit
  const missing=await execBrowserControl('.',{action:'press'},{requestApproval:()=>assert.fail()});
  assert.match(missing.error,/key/);
 });
+
+test('managed script evaluation defers approval to the live session page only', () => {
+  const scope={root:os.tmpdir(),sessionId:'test'};
+  const args={action:'eval_js',script:'document.title'};
+  assert.equal(classifyBrowserAction(args,scope).risk,'mutate');
+  for(const patch of [{irreversible:true},{cdp_url:'http://localhost:9222'}])
+    assert.equal(classifyBrowserAction({...args,...patch},scope).needsApproval,true);
+  for(const sessionId of [undefined,'..','other/session'])
+    assert.equal(classifyBrowserAction(args,{...scope,sessionId}).needsApproval,true);
+});

@@ -1,5 +1,12 @@
 # Proficiency Studio
 
+## [1.2.1](https://github.com/jinanzhi/proficiency-studio/releases/tag/v1.2.1)
+
+- 专用浏览器可直接测试本会话生成的页面。外部网站的脚本许可按会话、浏览器实例和网站来源复用。
+- 多轮工具调用优先沿用实测输入量和已有摘要，减少重复处理截图与历史结果。
+- Managed previews run session scripts directly. External script consent is scoped to one browser instance, conversation and origin.
+- Local tool loops reuse measured prompt sizes and stable summaries to avoid premature compaction.
+
 ## [1.2.0](https://github.com/jinanzhi/proficiency-studio/releases/tag/v1.2.0)
 
 ### 本次更新

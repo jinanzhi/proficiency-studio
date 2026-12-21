@@ -2,11 +2,9 @@
 
 # 安装和选配
 
-双击 [Windows x64 安装包](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.0/Proficiency-Studio-Setup-1.2.0-x64.exe)，从桌面打开「熟练度系统」。升级前退出旧版，沿用原资源目录。安装包未签名，可用 PowerShell 的 `Get-FileHash` 与[校验文件](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.0/SHA256SUMS.txt)比对。
+双击 [Windows x64 安装包](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.1/Proficiency-Studio-Setup-1.2.1-x64.exe)，从桌面打开「熟练度系统」。升级前退出旧版，沿用原资源目录。安装包未签名，可用 PowerShell 的 `Get-FileHash` 与[校验文件](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.1/SHA256SUMS.txt)比对。
 
 ## 聊天只需选一种方式
-
-打开工作台无需其他下载。聊天任选一种方式。
 
 - **云端**　在模型服务中填写兼容 OpenAI 的 API 地址、密钥和模型 ID，选择该模型即可。
 - **本地**　打开「模型管理 → 本地模型库 → 打开资源目录」。以下路径都从这个目录开始。引擎和模型各选一个。
@@ -26,9 +24,31 @@
 - **本地绘图**　[stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/releases) 解压到 `apps/sd/`，保留动态库和 `sd-cli.exe`。[SDXL 模型示例](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/tree/main) 放到 `models/sd/`，画风 LoRA 放到 `models/sd_loras/`。
 - **浏览器与桌面**　安装 [Edge](https://www.microsoft.com/edge) 或 [Chrome](https://www.google.com/chrome/)，在工作台使用的 Python 中安装 `playwright pywinauto pyautogui mss pillow pyperclip`。源码用户也可运行 [安装脚本](../desktop/setup-desktop-agent.ps1)。桌面控制仅支持 Windows。
 - **Gemini 网页版**　需自己的 Chrome 登录环境。启用后在 Chrome 扩展程序中开启开发者模式，加载资源目录下的 `data/gemini-web-extension/`。网页版功能受页面和账户可用性影响。
-- **创作工具**　推荐 [Blender](https://www.blender.org/download/)（可设置 `BLENDER_BIN`）及 [Godot](https://godotengine.org/download/windows/)（`apps/tools/godot.exe`）。安装包包含工作台和工具接口。混元图生 3D 与 AI 自动拆件依赖额外的 `apps/hyshape/`、`apps/spar3d/env/` 或 `apps/parts2d/` 环境和权重，本版未分发这些环境，单独下载权重也不足以启用。
+- **创作工具**　推荐 [Blender](https://www.blender.org/download/)（可设置 `BLENDER_BIN`）及 [Godot](https://godotengine.org/download/windows/)（`apps/tools/godot.exe`）。
 
 - **知识库**　[嵌入模型示例](https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF) 放到 `models/embedding/`。纯聊天可跳过。
+
+## Python 工具安装
+
+在 PowerShell 中按需运行下列命令。多套 Python 共存时，先在工作台确认解释器路径。便携版可把命令开头的 `py -3.12` 换成资源目录下的 `.\apps\python\tools\python.exe`。
+
+```powershell
+# Office 与图表
+py -3.12 -m pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf
+# 网页与 Windows 桌面
+py -3.12 -m pip install playwright pywinauto pyautogui mss pillow pyperclip
+# 分片动画与分层 PSD
+py -3.12 -m pip install pillow numpy psd-tools
+```
+
+## 扩展环境
+
+下列目录供已有配套环境的开发者核对，公开安装包只提供调用接口。下载上游模型后仍需匹配的工作进程和配置。
+
+| 功能 | 资源目录中的依赖 | 缺失时 |
+| --- | --- | --- |
+| [混元图生 3D](https://github.com/Tencent-Hunyuan/Hunyuan3D-2) | `apps/hyshape/` 下的 worker.py、project.py、raster.dll、配置、源码与权重，以及 `apps/spar3d/` 下的 env、foreground.py、u2netp.onnx | 隐藏图生 3D 入口，仍可使用已配置的 Blender 或 Forma |
+| 单图自动拆件与 [LaMa](https://github.com/advimman/lama) 补全 | `apps/parts2d/` 下的 parts.py、config.json、分割与补全权重，另需 `apps/spar3d/env/Scripts/python.exe` | 可改用已有的分层 PSD 或手动分片 |
 
 ## 常见问题
 

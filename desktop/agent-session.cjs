@@ -52,7 +52,7 @@ module.exports=async function runSession({
         publish({sessionId:id,type:'begin',userId,answerId,queued:true});
       }
     }
-    registry.advance?.(providerId==='local' && estimate(loopMessages,{visionEnabled})+estimateText(JSON.stringify(toolDefs)) < .65*limit);
+    registry.advance?.(providerId==='local' && (core.prefix?.total??(estimate(loopMessages,{visionEnabled})+estimateText(JSON.stringify(toolDefs)))) < .65*limit);
     toolDefs=registry.definitions();
     if(toolDefs.length)baseOptions.tools=toolDefs;
     const roundBudget=inputAllowance(limit,maxTokens,toolDefs.length?estimateText(JSON.stringify(toolDefs)):0);
@@ -75,7 +75,7 @@ module.exports=async function runSession({
       const stats=promptStats(progress);
       if(!stats)return;
       const {cache,total,fresh,done}=stats;
-      const note=restored&&cache?'重载后复用':restarted?'服务已重启':changed?'工具清单变化':compacted?'历史已压缩':round&&!cache?'前缀未命中':'';
+      const note=restored&&cache?'重载后复用':restarted?'服务已重启':changed?'工具清单变化':compacted?'本轮精简了工具结果':round&&!cache?'前缀未命中':'';
       if(localRound&&runtime&&lastStats!==cache+'/'+total){
         lastStats=cache+'/'+total;lastTotal=total;
         runtime.kvTrace=((runtime.kvTrace||'')+'[KV] '+new Date().toLocaleTimeString()+' 第'+(round+1)+'轮 复用 '+cache+' / '+total+'，需处理 '+fresh+' '+note+'\n').split('\n').slice(-21).join('\n');
@@ -89,7 +89,7 @@ module.exports=async function runSession({
     };
     if(round)status(providerId==='local'?'处理上下文…':'等待模型响应…');
     try{
-      step=await core.sample({budget:roundBudget,onPrepared:value=>{compacted=value},onPromptProgress,guideIds:guideCallIds,vision:visionEnabled,onImageClosed,messages:roundMsgs,pendingGuide:!isFinalRound&&!!(pendingImageGuide||pendingToolGuides.size),onRetry:n=>publish({sessionId:id,type:'tool-status',label:`服务暂不可用，正在重试（${n}/2）…`}),options:roundOptions,local:providerId==="local",onDelta:delta=>{if(!writingTool&&delta.content)status('正在回复…');else if(!writingTool&&delta.reasoning)status(round?'继续思考…':'正在思考…');content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();publish({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>publish({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>{writingTool=true;status(`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`)}});
+      step=await core.sample({budget:roundBudget,promptLimit:inputAllowance(limit,maxTokens),onPrepared:value=>{compacted=value},onPromptProgress,guideIds:guideCallIds,vision:visionEnabled,onImageClosed,messages:roundMsgs,pendingGuide:!isFinalRound&&!!(pendingImageGuide||pendingToolGuides.size),onRetry:n=>publish({sessionId:id,type:'tool-status',label:`服务暂不可用，正在重试（${n}/2）…`}),options:roundOptions,local:providerId==="local",onDelta:delta=>{if(!writingTool&&delta.content)status('正在回复…');else if(!writingTool&&delta.reasoning)status(round?'继续思考…':'正在思考…');content=prefixContent+(prefixContent&&delta.content?"\n\n":"")+delta.content;reasoning=finalReasoning+(finalReasoning&&delta.reasoning?"\n\n":"")+delta.reasoning;checkpoint();publish({sessionId:id,type:"delta",answerId,content,reasoning});},onRecover:()=>publish({sessionId:id,type:"answer-recovery",answerId}),onToolProgress:(tname,chars)=>{writingTool=true;status(`正在编写工具参数：${tname}（已输出 ${chars.toLocaleString()} 字）…`)}});
     }catch(stepErr){
       if(stepErr.code==='IMAGE_ARGUMENTS')throw stepErr;
       if(!controller.signal.aborted&&content&&content!==prefixContent){

@@ -2,11 +2,9 @@
 
 # Setup and optional tools
 
-Run the [Windows x64 installer](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.0/Proficiency-Studio-Setup-1.2.0-x64.exe) and open 熟练度系统 from the desktop. Close the old version before upgrading and keep your resource folder. This build is unsigned. Compare PowerShell's `Get-FileHash` output with the [checksum](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.0/SHA256SUMS.txt).
+Run the [Windows x64 installer](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.1/Proficiency-Studio-Setup-1.2.1-x64.exe) and open 熟练度系统 from the desktop. Close the old version before upgrading and keep your resource folder. This build is unsigned. Compare PowerShell's `Get-FileHash` output with the [checksum](https://github.com/jinanzhi/proficiency-studio/releases/download/v1.2.1/SHA256SUMS.txt).
 
 ## Choose one chat backend
-
-The app opens without extra downloads. Choose one chat backend.
 
 - **Cloud** — Add an OpenAI-compatible API URL, key and model ID under Model Providers, then select the model.
 - **Local** — Under Model Management, select **Open resource folder** in the local library. All paths below are relative to that folder. Pick one engine and one model.
@@ -26,9 +24,31 @@ Reopen Model Management, select the model, save and apply. Set GPU acceleration 
 - **Image generation** — Extract [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp/releases) with its libraries into `apps/sd/` alongside `sd-cli.exe`. Put [SDXL weights](https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/tree/main) in `models/sd/` and style adapters in `models/sd_loras/`.
 - **Browser and desktop** — Install [Edge](https://www.microsoft.com/edge) or [Chrome](https://www.google.com/chrome/). Install `playwright pywinauto pyautogui mss pillow pyperclip` into the selected Windows Python environment or use the [setup script](../desktop/setup-desktop-agent.ps1). Desktop control requires Windows.
 - **Gemini Web** — Sign in to Chrome and Gemini. After enabling the integration, use Chrome's developer mode to load the unpacked extension from `data/gemini-web-extension/` in the resource folder. Availability depends on the account and web interface.
-- **Creative tools** — Install [Blender](https://www.blender.org/download/) (optional `BLENDER_BIN`) and [Godot](https://godotengine.org/download/windows/) (`apps/tools/godot.exe`). Hunyuan image-to-3D and AI layer separation require additional workers, environments and weights under `apps/hyshape/`, `apps/spar3d/env/` or `apps/parts2d/`. These runtimes are not distributed with this build. Weights alone are insufficient.
+- **Creative tools** — Install [Blender](https://www.blender.org/download/) (optional `BLENDER_BIN`) and [Godot](https://godotengine.org/download/windows/) (`apps/tools/godot.exe`).
 
 - **Knowledge base** — Put an [embedding GGUF](https://huggingface.co/ggml-org/embeddinggemma-300M-GGUF) in `models/embedding/`. Optional for chat.
+
+## Python tool setup
+
+Run the groups you need in PowerShell. Use the same interpreter as the app. For portable Python, run these commands from the resource folder and replace `py -3.12` with `.\apps\python\tools\python.exe`.
+
+```powershell
+# Office and charts
+py -3.12 -m pip install python-docx openpyxl python-pptx matplotlib pillow reportlab pypdf
+# Browser and Windows desktop
+py -3.12 -m pip install playwright pywinauto pyautogui mss pillow pyperclip
+# Layer animation and PSD import
+py -3.12 -m pip install pillow numpy psd-tools
+```
+
+## External runtimes
+
+The installer includes interfaces for these workflows. The following paths help developers check existing installations. Upstream model downloads alone do not provide the custom workers.
+
+| Feature | Required under the resource folder | If unavailable |
+| --- | --- | --- |
+| [Hunyuan image-to-3D](https://github.com/Tencent-Hunyuan/Hunyuan3D-2) | worker.py, project.py, raster.dll, config, source and weights in `apps/hyshape/`, plus env, foreground.py and u2netp.onnx in `apps/spar3d/` | Image reconstruction stays hidden. Configured Blender or Forma tools remain available. |
+| Layer separation and [LaMa](https://github.com/advimman/lama) inpainting | parts.py, config.json, segmentation and inpainting weights in `apps/parts2d/`, plus `apps/spar3d/env/Scripts/python.exe` | Use layered PSD input or manual cutouts. |
 
 ## Troubleshooting
 

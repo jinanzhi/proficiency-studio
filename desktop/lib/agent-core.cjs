@@ -1,7 +1,7 @@
 'use strict';
 const {EventEmitter}=require('node:events');
 const {createHash}=require('node:crypto');
-const {compactRound}=require('../context-manager.cjs');
+const {compactRound,estimate,estimateText}=require('../context-manager.cjs');
 
 class AgentCore extends EventEmitter{
   constructor({signal,provider,registry,now=Date.now,hardLimit=64,timeout=30*60*1000}){
@@ -43,12 +43,37 @@ class AgentCore extends EventEmitter{
   }
   async sample({messages,budget,guideIds,vision,options,...events}){
     this.signal.throwIfAborted();
-    const {onPrepared,...callbacks}=events;
-    const shortened=events.local?require('./kv-round.cjs').reuseReads(messages):messages;
-    let input=compactRound(shortened,budget,guideIds,vision);
-    // Compaction might have removed the original. Recompute against the surviving text.
-    if(input!==shortened&&shortened!==messages)input=require('./kv-round.cjs').reuseReads(compactRound(messages,budget,guideIds,vision));
-    onPrepared?.(input!==shortened);
+    const {onPrepared,promptLimit,...callbacks}=events;
+    const {reuseReads,promptStats}=require('./kv-round.cjs');
+    const previous=this.prefix;
+    this.prefix=null;
+    const tools=events.local?JSON.stringify(options?.tools||[]):'';
+    const extendsPrefix=events.local&&previous&&previous.tools===tools&&previous.vision===vision&&
+      previous.source.length<=messages.length&&previous.source.every((m,i)=>messages[i]===m);
+    // Keep the exact earlier summaries. Only estimate the unseen suffix, including images and calls.
+    const start=extendsPrefix?previous.source.length:0;
+    const raw=extendsPrefix?[...previous.base,...messages.slice(start)]:messages;
+    const shortened=events.local?reuseReads(raw):raw;
+    const tail=shortened.slice(start);
+    const extra=estimate(tail,{visionEnabled:vision})+tail.reduce((n,m)=>n+(m.tool_calls?estimateText(JSON.stringify(m.tool_calls)):0),0);
+    const fits=extendsPrefix&&previous.total+Math.ceil(extra*1.15)+128<=promptLimit;
+    let base=raw,input=shortened;
+    if(!fits){
+      input=compactRound(shortened,budget,guideIds,vision);
+      if(input!==shortened){
+        base=shortened===raw?input:compactRound(raw,budget,guideIds,vision);
+        input=events.local?reuseReads(base):base;
+      }
+    }
+    onPrepared?.(base.some((m,i)=>m!==raw[i]));
+    if(events.local&&promptLimit){
+      const source=messages.slice(),prepared=base.slice();
+      callbacks.onPromptProgress=p=>{
+        const stats=promptStats(p);
+        if(stats)this.prefix={source,base:prepared,total:stats.total,tools,vision};
+        events.onPromptProgress?.(p);
+      };
+    }
     return this.provider.stream({messages:input,options,signal:this.signal,...callbacks});
   }
   async *schedule(calls,execute){

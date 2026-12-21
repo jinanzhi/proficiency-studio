@@ -15,6 +15,27 @@ import time
 import urllib.request
 
 
+def session_preview(url, state_file):
+    """Match a regular file inside the session, resolving junctions and links."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+        if parts.scheme != "file" or parts.netloc or not state_file:
+            return False
+        path = urllib.request.url2pathname(parts.path)
+        if path.startswith(("//", chr(92) * 2)) or not os.path.isabs(path):
+            return False
+        if ":" in os.path.splitdrive(path)[1]:
+            return False
+        root = os.path.normcase(os.path.abspath(os.path.dirname(state_file)))
+        actual = os.path.normcase(os.path.realpath(path, strict=True))
+        return (actual == os.path.normcase(os.path.abspath(path))
+                and os.path.commonpath([root, actual]) == root
+                and os.path.isfile(actual) and os.stat(actual).st_nlink == 1)
+    except (ValueError, OSError):
+        return False
+
+
 SNAPSHOT_JS = r"""
 () => {
   const MAX_ITEMS = 90;
@@ -576,7 +597,19 @@ def main():
                     if not expr:
                         out({"ok": False, "error": "eval_js 需要提供 script"})
                         return
-                    res = page.evaluate(expr)
+                    if payload.get("bound_input"):
+                        # A document handle expires on navigation. Never retry on a different page.
+                        doc = page.evaluate_handle("document")
+                        url = page.url
+                        local = payload.get("managed") and session_preview(url, state_file)
+                        check_target(payload, url, expr, out, force=not local)
+                        res = doc.evaluate("""(doc, [url, source]) => {
+                            if (document !== doc || location.href !== url) throw Error("页面已变化");
+                            const value = (0, eval)(source);
+                            return typeof value === "function" ? value() : value;
+                        }""", [url, expr])
+                    else:
+                        res = page.evaluate(expr)
                     out({"ok": True, "result": res})
                     return
 

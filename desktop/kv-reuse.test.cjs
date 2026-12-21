@@ -87,3 +87,24 @@ test('changed vector invalidates and removes a saved prompt',async()=>{
  assert.equal(await require('./lib/kv-transfer.cjs').restore(r,{dir,filename:'test.bin',launch:'a',stamp:'old'}),false);
  assert.equal(fs.existsSync(dir),false);
 });
+
+test('local tool loops budget only the new suffix after measured vision input',async()=>{
+ const {AgentCore}=require('./lib/agent-core.cjs');
+ const sent=[];
+ const core=new AgentCore({signal:new AbortController().signal,provider:{stream:({messages,onPromptProgress})=>{
+   sent.push(messages);onPromptProgress({total:1800,cache:0,processed:1800});
+ }}});
+ const run=(messages,promptLimit=6000)=>core.sample({messages,local:true,budget:5200,promptLimit,vision:true,guideIds:new Set(),options:{}});
+ const tool={role:'tool',content:'x'.repeat(3000)},call={role:'assistant',tool_calls:[{id:'a'}]};
+ const base=[tool,{role:'user',content:[{type:'image_url'}]},call];
+ await run(base);
+ const next=[...base,{role:'tool',content:'y'.repeat(1600)},call];
+ await run(next);
+ assert.equal(sent[1][0],tool);
+ await run(next,1900);
+ assert.notEqual(sent[2][0],tool);
+ await run([...next,{role:'tool',content:'ok'}]);
+ assert.equal(sent[3][0],sent[2][0]);
+ await run([{...tool},...next.slice(1)]);
+ assert.notEqual(sent[4][0],tool);
+});

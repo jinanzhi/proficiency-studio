@@ -44,7 +44,12 @@ function classify(channel,args,scope){
     }
   }
   if(browser){
-    if(action==='eval_js')return confirm('执行网页脚本');
+    if(action==='eval_js'){
+      const id=scope.sessionId;
+      if(scope.root&&typeof id==='string'&&id&&path.basename(id)===id&&id!=='.'&&id!=='..'&&!id.includes(':'))
+        return allow('mutate'); // browser_kit verifies the live document before dispatch
+      return confirm('网页脚本缺少会话范围');
+    }
     if(['open','launch'].includes(action)){
       if(!args.url)return allow();
       try{
@@ -72,7 +77,7 @@ async function guarded(run,payload,riskInfo,requestApproval,tool){
   const res=await invoke(null);
   if(!res?.approval_target)return res;
   const target=res.approval_target;
-  if(!await requestApproval?.({tool,risk:'high',title:'允许操作此控件？',detail:target}))
+  if(!await requestApproval?.({tool,risk:'high',title:payload.action==='eval_js'?'允许执行脚本？本会话同一网站后续免确认':'允许操作此控件？',detail:target}))
     return {ok:false,denied:true,error:'已取消操作'};
   return invoke(target);
 }
@@ -195,13 +200,30 @@ async function managedBrowser(root,profile,args,signal){
       if(!['launch','open'].includes(args.action))return {ok:false,error:'请先打开网页'};
       const launch=await runPythonJson(root,'browser_kit.py',{action:'launch',profile_dir:profile,cdp_url:'http://127.0.0.1:0'});
       if(!launch.owner_ws)return {ok:false,error:launch.error||'浏览器未就绪'};
-      l.url=launch.cdp_url;l.ws=launch.owner_ws;
+      l.url=launch.cdp_url;l.ws=launch.owner_ws;l.scriptOrigins=new Set();
     }
     if(args.action==='launch'&&!args.url)return {ok:true,launched:true};
     const action=args.action==='launch'?'open':args.action;
     const fresh=!l.sessions.has(args.state_file);
     if(fresh&&!['open','status','tabs','switch_tab'].includes(action))return {ok:false,error:'请先打开网页或选择标签页'};
-    const res=await run({...args,action,managed:true,owner_ws:l.ws,cdp_url:l.url,new_tab:args.new_tab||fresh&&action==='open'});
+    const input={...args,action,managed:true,owner_ws:l.ws,cdp_url:l.url,new_tab:args.new_tab||fresh&&action==='open'};
+    let res=await run(input);
+    if(action==='eval_js'&&args.bound_input){
+      // Consent is scoped to a live managed browser, session and resolved web origin.
+      const target=args.approved_target||res.approval_target;
+      if(target){
+        const href=target.split(' | ')[0];
+        if(!URL.canParse(href))return res;
+        const url=new URL(href);
+        if(url.protocol==='http:'||url.protocol==='https:'){
+          const key=JSON.stringify([args.state_file,url.origin]);
+          l.scriptOrigins??=new Set();
+          if(args.approved_target&&res.ok)l.scriptOrigins.add(key);
+          else if(!args.approved_target&&l.scriptOrigins.has(key))
+            res=await run({...input,approved_target:target});
+        }
+      }
+    }
     if(res.ok&&['open','switch_tab'].includes(action))l.sessions.add(args.state_file);
     if(res.disconnected){l.ws=null;l.sessions.clear();}
     return res;

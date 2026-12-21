@@ -1,6 +1,6 @@
 {
   "name": "proficiency-studio",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "熟练度系统 · 独立本地 AI 工作台",
   "main": "./bootstrap.cjs",
   "private": true,
