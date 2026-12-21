@@ -182,7 +182,7 @@ test('shared interaction policy keeps regular controls automatic and readonly is
  }
 });
 test('ordinary upload is scoped to session artifacts and selected attachments',t=>{
- const root=fs.mkdtempSync(path.join(os.tmpdir(),'upload-scope-'));
+ const root=fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(),'upload-scope-')));
  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
  const dir=path.join(root,'data','tool_outputs','sessions','a');
  fs.mkdirSync(dir,{recursive:true});
