@@ -10,7 +10,7 @@
 
 ![Model settings in Proficiency Studio](docs/studio.png)
 
-[Check the Windows download](docs/windows-release.md) · [Build the Vulkan engine](https://github.com/jinanzhi/igpu-moe-speculative-opt/blob/main/patches/STUDIO.md) for live control vectors and early KV checkpoints during tool calls.
+[Download Windows x64](docs/windows-release.md) · [Build the Vulkan engine](https://github.com/jinanzhi/igpu-moe-speculative-opt/blob/main/patches/STUDIO.md) for live control vectors and early KV checkpoints during tool calls.
 
 ## Engineering highlights
 

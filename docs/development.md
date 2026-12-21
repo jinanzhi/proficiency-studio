@@ -37,3 +37,10 @@ npm run build:win
 ```
 
 macOS 构建使用 `npm run build:mac`。本次发布仅在 Windows x64 验证。
+
+## Windows release checklist / Windows 发布检查
+
+- Check the tag against desktop/package.json. 核对标签与版本号。
+- Run Windows tests, rebuild native modules and package x64. 测试、重建原生模块并打包。
+- Test installation and first launch with a clean profile. 用空配置验证安装和首次启动。
+- Publish the EXE and SHA256SUMS.txt together and verify both downloads. 发布后回下载并校验。

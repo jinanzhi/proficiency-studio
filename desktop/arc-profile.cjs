@@ -158,20 +158,4 @@ function compatibleHead(info){
     &&(info.meta['split.count']??1)===1&&info.output!==undefined;
 }
 
-function flagsFor(files,draft,read=inspect){
-  const parts=files.map(file=>read(file)),main=parts[0],flags={};
-  if(!main?.meta['general.architecture']||parts.some((p,i)=>!p||
-      (p.meta['split.count']??1)!==parts.length||(p.meta['split.no']??0)!==i))return flags;
-  if(parts.some(p=>p.experts.size))flags.PS_ARC_EXPERT='1';
-  if(parts.some(p=>p.experts.has(21)))flags.PS_IQ3_DOT='1';
-  // The static shortlist uses token IDs, so matching the vocabulary size alone is unsafe.
-  if(draft&&standardQwen(main)&&parts.some(p=>p.output!==undefined)){
-    const head=read(draft);
-    if(compatibleHead(head)&&head.output===2){
-      flags.PS_ARC_OUTPUT='1';
-      flags.PS_MTP_SHORT='1';
-    }
-  }
-  return flags;
-}
-module.exports={declaredEfforts,inspect,standardQwen,compatibleHead,flagsFor};
+module.exports={declaredEfforts,inspect,standardQwen,compatibleHead};

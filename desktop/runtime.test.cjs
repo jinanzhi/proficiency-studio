@@ -672,60 +672,29 @@ test('background warmup exercises speculative decoding and yields to the first r
   await r.scheduleBackgroundWarmup(child,false);
   assert.equal(requests[1].max_tokens,1);
 });
-test('Arc selects compatible tensor kernels on Windows and has a complete fallback',t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'arc-profile-'));
+test('one engine handles MoE shards and respects CPU and custom launches',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'vk-shared-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const rt=new Runtime(root);
+  const bin=path.join(root,'apps','llama','llama-server.exe');
+  rt.resolveServerBinary=()=>bin;
   rt.buildServerEnv=()=>({});
-  rt.resolveServerBinary=()=>path.join(root,'apps','llama','llama-server.exe');
-  const dir=path.join(root,'apps','llama_arc_qwen4');
-  fs.mkdirSync(dir,{recursive:true});
-  const model=path.join(root,'models','future-rename.gguf');
+  const model=path.join(root,'models','renamed.gguf');
   fs.mkdirSync(path.dirname(model),{recursive:true});
   fs.writeFileSync(model,arcFixture(21));
-  const args=['-m',model,'--model-draft','mtp-Qwen4-35B-A3B-Q4_K-full-vocab-Q4_0-tables.gguf','--spec-type','draft-mtp','--spec-draft-n-max','1','-c','32768','--cache-type-k','q8_0','--cache-type-v','q8_0','--flash-attn','on','-ngl','99'];
-  const checkFallback=a=>{
-    const r=rt.selectLaunch(a,22*1024**3);
-    assert.equal(r.bin,rt.resolveServerBinary());
-    assert.equal(r.accelerated,false);
-    assert.equal(r.env.PS_MTP_SHORT,undefined);
-  };
-  for(const file of ['llama-server.exe','llama-server-impl.dll','ggml.dll','ggml-base.dll','ggml-cpu.dll','ggml-vulkan.dll','llama-common.dll','llama.dll','mtmd.dll']){
-    checkFallback(args);fs.writeFileSync(path.join(dir,file),'test');
-  }
-  assert.equal(rt.selectLaunch(args,22*1024**3-1).accelerated,process.platform==='win32');
-  const route=rt.selectLaunch(args,22*1024**3);
-  assert.equal(route.accelerated,process.platform==='win32');
-  if(route.accelerated){
-    assert.equal(route.bin,path.join(dir,'llama-server.exe'));
-    assert.equal(route.env.GGML_VK_MAX_NODES_PER_SUBMIT,'256');
+  const args=['-m',model,'-ngl','99'];
+  assert.equal(rt.selectLaunch(args).bin,bin);
+  assert.equal(rt.selectLaunch(args).accelerated,false);
+  rt.config.vulkanStaticMoe=true;
+  assert.equal(rt.selectLaunch(args).accelerated,process.platform==='win32');
+  if(process.platform==='win32'){
+    assert.equal(rt.selectLaunch(args).env.GGML_VK_DISABLE_CODEGEN,'1');
     rt.buildServerEnv=()=>({GGML_VK_MAX_NODES_PER_SUBMIT:'100'});
     assert.equal(rt.selectLaunch(args).env.GGML_VK_MAX_NODES_PER_SUBMIT,'100');
-    rt.buildServerEnv=()=>({});
-    for(const key of ['PS_ARC_EXPERT','PS_IQ3_DOT'])assert.equal(route.env[key],'1');
-    assert.equal(route.env.PS_MTP_SHORT,undefined);
-    const flags=t.mock.method(require('./arc-profile.cjs'),'flagsFor',(_files,draft)=>
-      draft?{PS_MTP_SHORT:'1'}:{PS_ARC_EXPERT:'1'});
-    for(const depth of ['1','2','3','8']){
-      const testArgs=args.slice();
-      testArgs[testArgs.indexOf('--spec-draft-n-max')+1]=depth;
-      const selected=rt.selectLaunch(testArgs);
-      assert.equal(selected.env.PS_MTP_SHORT,['1','2'].includes(depth)?'1':undefined);
-    }
-    flags.mock.restore();
   }
-  for(const [flag,value] of Object.entries({'-m':'Qwen4-35B-A3B-GSQ.gguf','-c':'65536','--model-draft':'other.gguf','--spec-type':'draft-dspark','--spec-draft-n-max':'2','--flash-attn':'off','--cache-type-v':'q4_0','-ngl':'0'})){
-    const other=args.slice();other[other.indexOf(flag)+1]=value;
-    if(['-m','--spec-type','-ngl'].includes(flag))checkFallback(other);
-    else assert.equal(rt.selectLaunch(other).accelerated,route.accelerated);
-  }
-  checkFallback(args.slice(0,2));
-  rt.config.controlVectorEnabled=true;assert.equal(rt.selectLaunch(args).accelerated,route.accelerated);rt.config.controlVectorEnabled=false;
-  rt.config.lora='manual.gguf';assert.equal(rt.selectLaunch(args).accelerated,route.accelerated);rt.config.lora='';
-  rt.buildServerEnv=()=>({PS_MTP_SHORT:'1',PS_ARC_OUTPUT:'1'});
-  assert.equal(rt.selectLaunch(args).env.PS_MTP_SHORT,undefined);
-  rt.buildServerEnv=()=>({PS_DISABLE_ARC:'1'});checkFallback(args);
-  rt.buildServerEnv=()=>({LLAMA_BIN:'custom'});checkFallback(args);
+  assert.equal(rt.selectLaunch(['-m',model,'-ngl','0']).accelerated,false);
+  rt.buildServerEnv=()=>({LLAMA_BIN:'custom'});
+  assert.equal(rt.selectLaunch(args).accelerated,false);
 });
 
 function arcFixture(type){
@@ -741,30 +710,20 @@ test('Arc GGUF directory rejects broken headers and refreshes changed quantizati
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   const file=path.join(root,'any.gguf');
   fs.writeFileSync(file,arcFixture(23));
-  assert.deepEqual(arc.flagsFor([file]),{PS_ARC_EXPERT:'1'});
-  assert.deepEqual(arc.flagsFor([file,file+'missing']),{});
+  assert.ok(arc.inspect(file).experts.has(23));
+  assert.equal(arc.inspect(file+'missing'),null);
   fs.writeFileSync(file,Buffer.concat([arcFixture(2),Buffer.alloc(10)]));
-  assert.deepEqual(arc.flagsFor([file]),{});
+  assert.equal(arc.inspect(file).experts.size,0);
   fs.writeFileSync(file,arcFixture(21).subarray(0,35));
-  assert.deepEqual(arc.flagsFor([file]),{});
+  assert.equal(arc.inspect(file),null);
 });
-test('Arc reads experts on later shards and requires a verified MTP vocabulary',()=>{
+test('MTP requires a compatible vocabulary and complete prediction head',()=>{
   const arc=require('./arc-profile.cjs');
   const meta={'general.architecture':'qwen4exp','qwen4exp.embedding_length':2048,'qwen4exp.block_count':41,'qwen4exp.expert_count':256,'qwen4exp.nextn_predict_layers':1};
-  const tokens='b7f4906b5bf6a845baf3f41fdcdcd70f0f2f234eb702aabb830ce1536604e5d6';
-  const parts=[{meta:{...meta,'split.count':2,'split.no':0},tokens,output:14,experts:new Set()},
-    {meta:{'split.count':2,'split.no':1},experts:new Set([21])},{meta,tokens,output:2,nextn:true}];
-  const select=(files=[0,1],draft=2)=>arc.flagsFor(files,draft,i=>parts[i]);
-  const expert={PS_IQ3_DOT:'1',PS_ARC_EXPERT:'1'};
-  assert.deepEqual(select(),{...expert,PS_ARC_OUTPUT:'1',PS_MTP_SHORT:'1'});
-  assert.deepEqual(select([0]),{});
-  assert.deepEqual(select([0,1],null),expert);
-  parts[2].tokens='other';
-  assert.deepEqual(select(),expert);
-  parts[2].tokens=tokens;parts[2].output=14;
-  assert.deepEqual(select(),expert);
-  parts[1].experts.clear();parts[2].output=2;
-  assert.deepEqual(select(),{PS_ARC_OUTPUT:'1',PS_MTP_SHORT:'1'});
+  const head={meta,tokens:'b7f4906b5bf6a845baf3f41fdcdcd70f0f2f234eb702aabb830ce1536604e5d6',output:2,nextn:true};
+  assert.ok(arc.compatibleHead(head));
+  assert.ok(!arc.compatibleHead({...head,tokens:'other'}));
+  assert.ok(!arc.compatibleHead({...head,nextn:false}));
 });
 
 test('Arc hashes the complete GGUF vocabulary across reader windows',t=>{

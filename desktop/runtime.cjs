@@ -633,28 +633,18 @@ class Runtime extends EventEmitter {
     return ['-m',model,...projectionArgs,'--host','127.0.0.1','--port',String(this.config.port),'--parallel','1','--cont-batching','-c',String(ctxSize),'-ngl',String(this.config.gpuLayers??99),...(this.hasLazyEmbeddingTable(path.basename(model))?['--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU']:[]),...memoryArgs,'--cache-reuse','256',...kvLaunchArgs(this.profile(model),ctxSize,this.config),...specArgs,...stemArgs,'--min-p','0.05',...(projector?['--no-mmproj-offload','--mmproj',path.join(this.root,'models',projector)]:[]),...(loraFile?(Math.abs((Number(this.config.loraScale)||1)-1)>0.001?['--lora-scaled',loraFile,String(Number(this.config.loraScale)||1)]:['--lora',loraFile]):[]),...(this.config.controlVectorEnabled&&cvecFile?((project&&styles.length)||Math.abs((Number(this.config.controlVectorScale??1))-1)>0.001?['--control-vector-scaled',cvecFile,String(Number(this.config.controlVectorScale??1))]:['--control-vector',cvecFile]):[]),...(project?styles:[]),'--no-warmup','--alias','local-qwen3','--jinja','--reasoning-format','auto','--reasoning','auto','--reasoning-budget','-1','--no-reasoning-preserve'];
   }
   selectLaunch(args){
-    const original=this.resolveServerBinary();
-    const env={...this.buildServerEnv()};
-    for(const key of Object.keys(env))if(/^PS_(ARC_EXPERT|ARC_OUTPUT|MTP_SHORT|IQ3_DOT)$/i.test(key))delete env[key];
-    const arg=key=>args.includes(key)?args[args.indexOf(key)+1]:'';
-    const normal={bin:original,env,accelerated:false};
-    if(process.platform!=='win32'||env.LLAMA_BIN||env.PS_DISABLE_ARC==='1'||
-       original!==path.join(this.root,'apps','llama','llama-server.exe')||
-       !(Number(arg('-ngl'))>0)||!arg('-m')||(arg('--spec-type')&&arg('--spec-type')!=='draft-mtp'))return normal;
-    const filesForModel=this.resolveModelShardPaths(path.basename(arg('-m')));
-    if(!filesForModel.length||path.resolve(arg('-m'))!==path.resolve(filesForModel[0]))return normal;
-    const draft=arg('--spec-type')==='draft-mtp'&&['1','2'].includes(arg('--spec-draft-n-max'))?arg('--model-draft'):'';
-    const flags=arc.flagsFor(filesForModel,draft);
-    if(!Object.keys(flags).length)return normal;
-    const dir=path.join(this.root,'apps','llama_arc_qwen4');
-    const files=['llama-server.exe','llama-server-impl.dll','ggml.dll','ggml-base.dll','ggml-cpu.dll',
-      'ggml-vulkan.dll','llama-common.dll','llama.dll','mtmd.dll'];
-    if(!files.every(f=>fs.statSync(path.join(dir,f),{throwIfNoEntry:false})?.size>0))return normal;
-    // Intel Vulkan: reduce command submissions. Respect an explicit driver tuning override.
-    if(!Object.keys(env).some(k=>k.toUpperCase()==='GGML_VK_MAX_NODES_PER_SUBMIT'))
-      env.GGML_VK_MAX_NODES_PER_SUBMIT='256';
-    return {bin:path.join(dir,files[0]),accelerated:true,
-      env:{...env,...flags}};
+    const bin=this.resolveServerBinary(),env=this.buildServerEnv();
+    // The measured Vulkan profile belongs to this installation, not to a model name.
+    if(process.platform==='win32'&&!env.LLAMA_BIN&&bin===path.join(this.root,'apps','llama','llama-server.exe')&&
+       args.includes('-ngl')&&Number(args[args.indexOf('-ngl')+1])>0&&this.config.vulkanStaticMoe===true){
+      const model=args.indexOf('-m');
+      if(model>=0&&args[model+1]&&this.resolveModelShardPaths(path.basename(args[model+1])).some(f=>arc.inspect(f)?.experts?.size)){
+        env.GGML_VK_DISABLE_CODEGEN??='1';
+        env.GGML_VK_MAX_NODES_PER_SUBMIT??='256';
+        return {bin,env,accelerated:true};
+      }
+    }
+    return {bin,env,accelerated:false};
   }
   buildServerEnv(){
     return {
@@ -747,7 +737,7 @@ class Runtime extends EventEmitter {
     const mixes=launchArgs.filter(x=>x==='--control-vector-scaled').length;
     if(launchArgs.includes('project-style'))this.kvNotice+=' | Projection + Style vectors × '+(mixes-1);
     if(mixes&&!this.config.controlVectorEnabled)this.kvNotice+=' | Style vectors × '+mixes;
-    if(accelerated)this.kvNotice+=' | Arc '+[env.PS_ARC_EXPERT&&'MoE',env.PS_IQ3_DOT&&'IQ3_S',env.PS_MTP_SHORT&&'MTP shortlist'].filter(Boolean).join(' + ');
+    if(accelerated)this.kvNotice+=' | Vulkan static';
     const vectorKey=argv.includes('--cache-ram')&&arg('--cache-ram')==='0'&&
       hotVectorEngine(llamaBin)?require('node:crypto').randomBytes(32).toString('hex'):'';
     if(vectorKey){

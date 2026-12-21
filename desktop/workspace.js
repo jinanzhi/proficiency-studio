@@ -785,7 +785,7 @@ function runtimeStatusLabel(s){
   const a=s.activeLaunch;
   if(!a)return t('服务在线');
   const spec={'draft-mtp':'MTP','draft-dspark':'DSpark','draft-dflash':'DFlash2'}[a.spec]||a.spec;
-  return [t('服务在线'),spec,a.accelerated?'Arc':'',a.k?'KV '+a.k+(a.k===a.v?'':'/'+a.v):'',
+  return [t('服务在线'),spec,a.accelerated?'Vulkan':'',a.k?'KV '+a.k+(a.k===a.v?'':'/'+a.v):'',
     tr('微批 ','Batch ')+a.ubatch,a.vision==='auto'?tr('按需视觉','Vision on demand'):a.vision==='on'?tr('视觉','Vision'):''].filter(Boolean).join(' · ');
 }
 function bindModelRows(){document.querySelectorAll('[data-use-model]').forEach(b=>b.onclick=()=>{$('#runtimeModel').value=b.dataset.useModel;$('#runtimeModel').dispatchEvent(new Event('change'));$('#runtimeModel').scrollIntoView({block:'center',behavior:'smooth'});});}

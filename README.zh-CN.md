@@ -10,7 +10,7 @@
 
 ![熟练度系统的工作台首页](docs/home.png)
 
-[核对 Windows 安装包](docs/windows-release.md) · 需要热切控制向量或在多轮工具调用中保留早期 KV 检查点，可以[编译配套 Vulkan 引擎](https://github.com/jinanzhi/igpu-moe-speculative-opt/blob/main/patches/STUDIO.md)。
+[下载 Windows 安装包](docs/windows-release.md) · 需要热切控制向量或在多轮工具调用中保留早期 KV 检查点，可以[编译配套 Vulkan 引擎](https://github.com/jinanzhi/igpu-moe-speculative-opt/blob/main/patches/STUDIO.md)。
 
 ## 核心工程设计
 
