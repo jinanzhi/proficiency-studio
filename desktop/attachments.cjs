@@ -26,9 +26,10 @@ class Attachments{
   }
   async importOne(file){
     const name=path.basename(file.name||file.path||'附件'),extension=path.extname(name).toLowerCase();
-    if(file.path){const stat=await fs.promises.stat(file.path);if(!stat.isFile()||stat.size>20*1024*1024)throw Error('单个附件最大 20 MB');}
+    const maxMB=extension==='.psd'?128:20;
+    if(file.path){const stat=await fs.promises.stat(file.path);if(!stat.isFile()||stat.size>maxMB*1024*1024)throw Error('单个附件最大 '+maxMB+' MB');}
     const bytes=file.path?await fs.promises.readFile(file.path):Buffer.from(String(file.base64||''),'base64');
-    if(!bytes.length||bytes.length>20*1024*1024)throw Error('附件为空或超过 20 MB');
+    if(!bytes.length||bytes.length>maxMB*1024*1024)throw Error('附件为空或超过 '+maxMB+' MB');
     const hash=b=>require('node:crypto').createHash('sha256').update(b).digest('hex');
     const digest=hash(bytes);
     for(const a of this.store.db.prepare('SELECT id,file FROM attachment WHERE size=?').all(bytes.length)){
@@ -42,7 +43,11 @@ class Attachments{
       }catch(e){if(e.code!=='ENOENT')throw e;}
     }
     let mime='text/plain',text='',preview='';
-    if(['.png','.jpg','.jpeg','.webp','.gif','.bmp'].includes(extension)){
+    if(extension==='.psd'){
+      if(bytes.length<26||bytes.toString('ascii',0,4)!=='8BPS'||bytes.readUInt16BE(4)!==1)throw Error('无效 PSD');
+      mime='application/vnd.adobe.photoshop';
+      text='PSD '+bytes.readUInt32BE(18)+' × '+bytes.readUInt32BE(14)+' · cutout';
+    }else if(['.png','.jpg','.jpeg','.webp','.gif','.bmp'].includes(extension)){
       const sharp=require('sharp');const metadata=await sharp(bytes).metadata();if(!metadata.width||!metadata.height)throw Error('无法读取图片');
       mime='image/png';preview='data:image/png;base64,'+(await sharp(bytes).resize({width:192,height:144,fit:'inside',withoutEnlargement:true}).png().toBuffer()).toString('base64');
     }else if(extension==='.pdf'){
@@ -58,7 +63,7 @@ class Attachments{
       mime='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
     }else if(textExtensions.has(extension)){
       text=bytes[0]===255&&bytes[1]===254?bytes.subarray(2).toString('utf16le'):bytes.toString('utf8');if(text.includes('\u0000'))throw Error('文件不是可读取的文本');
-    }else throw Error('暂不支持此格式；可上传图片、PDF、DOCX、文本或代码文件');
+    }else throw Error('暂不支持此格式；可上传图片、PSD、PDF、DOCX、文本或代码文件');
     if(text.length>250000)throw Error('文件文本超过 25 万字符，请拆分文件后上传');
     const id=randomUUID(),target=path.join(this.directory,id+extension);await fs.promises.writeFile(target,bytes);
     try{

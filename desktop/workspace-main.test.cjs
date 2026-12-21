@@ -9,7 +9,7 @@ const {WorkspaceStore}=require('./workspace-store.cjs');
 const {estimateText}=require('./context-manager.cjs');
 
 // Real main-process IPC and SQLite, with UI, network and native Electron facilities isolated.
-async function harness(local,{startupError,streamSteps,stemTurns,streamFactory,executeTool}={}){
+async function harness(local,{startupError,streamSteps,stemTurns,streamFactory,imageFixture,executeTool}={}){
   let streamIndex=0;
   const events=[],requests=[],attachmentCalls=[],logs=[],handlers=new Map();let store,window;
   class Database{
@@ -54,11 +54,11 @@ async function harness(local,{startupError,streamSteps,stemTurns,streamFactory,e
     return new Response('data: '+JSON.stringify({choices:[{delta:streamSteps?.[streamIndex++]||{content:'回复正文'}}]})+'\n\ndata: [DONE]\n\n');
   };
   const module={exports:{}};
-  const context=vm.createContext({process,AbortController,AbortSignal,Buffer,fetch:fetchImpl,console:{info:(...args)=>logs.push(args)},setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){}});
+  const context=vm.createContext({AbortController,AbortSignal,Buffer,fetch:fetchImpl,console:{info:(...args)=>logs.push(args)},setTimeout,clearTimeout,setInterval:()=>0,clearInterval(){}});
   const customRequire=name=>{
     if(stemTurns&&name==='node:fs')return {...fs,existsSync:file=>path.basename(file)==='fixture-mmproj.gguf'||fs.existsSync(file)};
     if(name==='electron')return electron;
-    if(executeTool&&name==='./tools.cjs')return {...require(name),executeTool};
+    if(executeTool&&name==='./tools.cjs')return {...require(name),executeTool,...(imageFixture?{getToolDefinitions:()=>['sd_paint_png','get_tool_guide'].map(name=>({type:'function',function:{name}}))}:{})};
     if(name==='better-sqlite3')return Database;
     if(name==='./workspace-store.cjs')return {WorkspaceStore:Store};
     if(name==='./attachments.cjs')return {Attachments};
@@ -78,7 +78,7 @@ async function harness(local,{startupError,streamSteps,stemTurns,streamFactory,e
     for(let i=0;i<500;i++){const done=events.slice(start).find(e=>e.type==='done');if(done){assert.equal(done.error,undefined);return done;}await new Promise(setImmediate);}
     throw Error('未完成请求');
   };
-  return {call,send,id,store,events,requests,logs,attachmentCalls,providerId};
+  return {runtime,call,send,id,store,events,requests,logs,attachmentCalls,providerId};
 }
 
 for(const local of [true,false])test(`one stop interrupts a stalled ${local?'local':'remote'} stream, preserves text and frees the slot`,async()=>{
@@ -290,5 +290,177 @@ test('a corrected file creation clears its missing-range error and delivers one 
     assert.match(done.content,/文件已就绪/);
     assert.doesNotMatch(done.content,/更正|未完成/);
     assert.equal(done.content.split('[tool-file:').length,2);
+  }finally{h.store.close();}
+});
+
+test('empty cloud response after missing guide resumes tool chain without replaying successful actions',async()=>{
+  const calls=[];
+  const h=await harness(false,{streamSteps:[
+    imageTool('blocked','sd_paint_png',{prompt:'landscape'}),{},
+    imageTool('read','get_tool_guide',{topic:'sd_paint'}),
+    imageTool('done','sd_paint_png',{prompt:'landscape'}),{content:'图片已生成。'}],
+    executeTool:async(name,args,opts)=>{
+      calls.push(name);
+      if(calls.length===1)return {ok:false,need_tool_guide:true,next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint'}}};
+      if(name==='get_tool_guide'){opts.readLoraGuides.add('topic:sd_paint');return {ok:true,topic:'sd_paint'};}
+      return {ok:true,path:__filename,markdown:'[image fixture]'};
+    }});
+  try{
+    const done=await h.send('画山');
+    const requests=h.requests.filter(r=>r.body.stream);
+    assert.match(requests[2].body.messages.at(-1).content,/next_call/);
+    assert.ok(requests[2].body.tools.length);
+    assert.equal(calls.length,3);
+    assert.equal(calls[1],'get_tool_guide');
+    assert.match(done.content,/图片已生成/);
+  }finally{h.store.close();}
+});
+
+for(const action of ['vectors.remount','runtime.wake','runtime.apply'])for(const outcome of ['ready','stop','failure'])test('send during '+action+': '+outcome,async()=>{
+  const h=await harness(true),gate=Promise.withResolvers();
+  h.runtime.child={};
+  let calls=0;
+  const start=()=>{calls++;return gate.promise;};
+  h.runtime.remountVectors=h.runtime.apply=start;
+  if(action==='runtime.wake')h.runtime.ensureReady=()=>calls?Promise.resolve():start();
+  const mount=h.call(action,{model:h.runtime.config.model}).catch(e=>e);
+  try{
+    const send=sessionId=>h.call('chat.send',{sessionId,text:'hello',providerId:'local'});
+    if(action==='runtime.wake')h.call(action).catch(()=>{});
+    await send(h.id);
+    assert.equal(calls,1);
+    assert.ok(h.events.some(e=>e.type==='begin'));
+    assert.equal(h.requests.length,0);
+    await assert.rejects(send(await h.call('session.create',{})),/槽位/);
+    if(outcome==='stop')await h.call('chat.stop',h.id);
+    else if(outcome==='failure')gate.reject(Error('reload failed'));
+    else gate.resolve();
+    for(let i=0;i<200&&!h.events.some(e=>e.type==='done');i++)await new Promise(setImmediate);
+    const done=h.events.find(e=>e.type==='done');
+    assert.ok(done);
+    if(outcome==='ready')assert.equal(done.content,'回复正文');
+    if(outcome==='failure')assert.match(done.error,/reload failed/);
+    if(outcome==='stop')assert.ok(done.cancelled);
+    gate.resolve();await mount;
+    assert.equal(h.requests.filter(r=>r.body.stream).length,outcome==='ready'?1:0);
+    assert.equal((await h.call('snapshot')).active.length,0);
+  }finally{gate.resolve();await mount;h.store.close();}
+});
+test('image cutoff after guide reaches the image tool exactly once with closed JSON',async()=>{
+  const cut=imageTool('i','sd_paint_png',{});
+  cut.tool_calls[0].function.arguments='{"width":768,"prompt":"morning, '+ 'green hill, '.repeat(200);
+  const submitted=[];
+  const h=await harness(false,{streamSteps:[imageTool('g','get_tool_guide',{topic:'sd_paint'}),cut,{content:'图片已生成。'}],
+    executeTool:async(name,args,opts)=>{
+      if(name==='get_tool_guide'){opts.readLoraGuides.add('topic:sd_paint');return {ok:true,topic:'sd_paint'};}
+      submitted.push(args);
+      return {ok:true,path:__filename,markdown:'[image fixture]'};
+    }});
+  try{
+    const done=await h.send('画一张山水画');
+    assert.equal(submitted.length,1);
+    assert.ok(submitted[0].length<=2000);
+    assert.equal(JSON.parse(submitted[0]).width,768);
+    assert.match(JSON.parse(submitted[0]).prompt,/^morning/);
+    assert.match(done.content,/图片已生成/);
+  }finally{h.store.close();}
+});
+test('local narration after two guide blocks retries only the image and restores normal tools',async()=>{
+ const paint=i=>imageTool('p'+i,'sd_paint_png',{prompt:'lighthouse '+i});
+ const guide=i=>imageTool('g'+i,'get_tool_guide',{topic:'sd_paint',skills:i?['Sky']:[]});
+ let attempts=0;
+ const h=await harness(true,{imageFixture:true,streamSteps:[paint(0),paint(1),guide(0),guide(1),{content:'仅口头承诺调用 sd_paint_png'},paint(2),{content:'图片已生成'}],
+ executeTool:async(name,args,opts)=>{
+   if(name==='get_tool_guide'){
+     opts.readLoraGuides.add(JSON.parse(args).skills.length?'detail:sky':'sd_paint:overview');
+     return {ok:true,topic:'sd_paint'};
+   }
+   if(++attempts<=2)return {ok:false,need_tool_guide:true,next_call:{arguments:{topic:'sd_paint'}}};
+   return {ok:true,path:__filename,markdown:'[image fixture]'};
+ }});
+ try{
+   const done=await h.send('画海边灯塔');
+   const req=h.requests.filter(r=>r.body.stream).map(r=>r.body);
+   assert.equal(attempts,3);
+   assert.equal(req[5].tool_choice,'required');
+   assert.deepEqual(req[5].tools.map(t=>t.function.name),['sd_paint_png']);
+   assert.equal(req[6].tool_choice,'auto');
+   assert.doesNotMatch(done.content,/仅口头承诺/);
+ }finally{h.store.close();}
+});
+
+test('steer is delivered after the tool and before the next model call',async()=>{
+  const h=await harness(false,{streamSteps:[imageTool('r','read_file',{path:'a'}),{content:'中文'}],
+    executeTool:async()=>{
+      await h.call('chat.queue',{id:h.id,kind:'steer',text:'用中文'});
+      return {ok:true,text:'example'};
+    }});
+  try{
+    await h.send('read file');
+    const requests=h.requests.filter(x=>x.body.stream);
+    assert.equal(requests[1].body.messages.at(-1).content,'用中文');
+    assert.equal(h.store.session(h.id).messages.at(-1).content,'中文');
+    assert.equal(h.store.queue(h.id).length,0);
+  }finally{h.store.close();}
+});
+test('queued follow-up runs as a separate turn exactly once',async()=>{
+  const h=await harness(false,{streamSteps:[{content:'one'},{content:'two'}]});
+  try{
+    await h.call('chat.send',{sessionId:h.id,text:'first',providerId:h.providerId});
+    await h.call('chat.queue',{id:h.id,kind:'follow',text:'second'});
+    for(let n=0;n<200&&h.events.filter(e=>e.type==='done').length<2;n++)await new Promise(setImmediate);
+    assert.deepEqual(h.store.session(h.id).messages.map(m=>m.content),['first','one','second','two']);
+    assert.equal(h.store.queue(h.id).length,0);
+  }finally{h.store.close();}
+});
+
+test('stop preserves queued text until manual resume',async()=>{
+  const h=await harness(false,{streamSteps:[{content:'ok'},{content:'ok'}]});
+  try{
+    await h.call('chat.send',{sessionId:h.id,text:'first',providerId:h.providerId});
+    await h.call('chat.queue',{id:h.id,kind:'follow',text:'second'});
+    await h.call('chat.stop',h.id);
+    for(let i=0;i<300&&!h.events.some(x=>x.type==='done');i++)await new Promise(setImmediate);
+    assert.equal(h.store.queue(h.id).length,1);
+    await h.call('chat.resumeQueue',h.id);
+    for(let i=0;i<300&&h.events.filter(e=>e.type==='done').length<2;i++)await new Promise(setImmediate);
+    assert.equal(h.store.queue(h.id).length,0);
+    assert.equal(h.store.session(h.id).messages.at(-2).content,'second');
+  }finally{h.store.close();}
+});
+
+test('discovery changes the next request and dispatches the loaded tool once',async()=>{
+  const calls=[];
+  const h=await harness(false,{streamSteps:[imageTool('g','load_tools',{group:'files'}),
+    imageTool('s','manage_files',{action:'stat',path:'.'}),{content:'done'}],
+    executeTool:async name=>{calls.push(name);return {ok:true};}});
+  try{
+    await h.send('inspect');
+    const requests=h.requests.filter(x=>x.body.stream);
+    const names=i=>requests[i].body.tools.map(x=>x.function.name);
+    assert.ok(names(0).includes('load_tools'));
+    assert.ok(!names(0).includes('manage_files'));
+    assert.ok(names(1).includes('manage_files'));
+    assert.deepEqual(calls,['manage_files']);
+  }finally{h.store.close();}
+});
+
+test('local web search displays references, persists across forks and keeps URLs out of model input',async()=>{
+  const images=[{thumb:'https://ts1.mm.bing.net/th?id=OIP.test',url:'https://example.org/a',title:'test'}];
+  const h=await harness(true,{streamSteps:[imageTool('r','web_search',{query:'test',illustrate:true}),{content:'result'}],
+    executeTool:async()=>({images,results:[{title:'test'}]})});
+  try{
+    await h.call('chat.send',{sessionId:h.id,text:'test',providerId:h.providerId,webSearchForced:true});
+    for(let i=0;i<300&&!h.events.some(e=>e.type==='done');i++)await new Promise(setImmediate);
+    const req=h.requests.filter(x=>x.body.stream);
+    assert.equal(req[0].body.tool_choice,'auto');
+    assert.ok(req[0].body.tools.some(d=>d.function.name==='web_search'));
+    assert.ok(req[0].body.tools.length>1);
+    assert.equal(req[1].body.tool_choice,'auto');
+    assert.ok(!JSON.stringify(req[1].body.messages).includes('mm.bing.net'));
+    const last=h.store.session(h.id).messages.at(-1);
+    assert.deepEqual(JSON.parse(last.web_images),images);
+    const child=await h.call('session.fork',{id:h.id,messageId:last.id});
+    assert.equal(h.store.session(child).messages.at(-1).web_images,last.web_images);
   }finally{h.store.close();}
 });

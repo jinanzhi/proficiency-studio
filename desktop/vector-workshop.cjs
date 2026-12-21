@@ -14,7 +14,7 @@ function safeFolder(value){
   return s;
 }
 function libraryParts(model,meta){
-  const raw=model.replace(/(?:-\d{5}-of-\d{5})?\.gguf$/i,'');
+  const raw=model.replace(/(?:-\d{1,5}-of-\d{1,5})?\.gguf$/i,'');
   const stem=raw.replace(quantSuffix,'')||raw;
   const arch=meta['general.architecture'];
   const family=stem.match(/(?:^|[-_. ])((?:qwen|gemma)[-_. ]?\d+(?:\.\d+)?|inkling[-_ ]?2[-_ ]?mini|raon[-_ ]?1[-_ ]?mini)(?=$|[-_. ])/i);
@@ -26,6 +26,20 @@ function libraryParts(model,meta){
   let variant=stem;
   for(const part of [family?.[1],size?.[1]])if(part)variant=variant.replace(part,'-');
   variant=variant.replace(/[-_ ]+/g,'-').replace(/^[-.]+|[-.]+$/g,'');
+  // QUASAR is the original storage location, independent of author or quantizer.
+  if(group==='Qwen4-35B-A3B'&&variant.toUpperCase()==='QUASAR'&&arch&&arch!=='qwen4exp')return [group,safeFolder('Isolated-'+arch+'-'+stem)];
+  if(arch==='qwen4exp'){
+    const width=meta[arch+'.embedding_length'];
+    const layers=meta[arch+'.block_count']-(meta[arch+'.nextn_predict_layers']||0);
+    const experts=meta[arch+'.expert_count'],used=meta[arch+'.expert_used_count'];
+    const explicit=group==='Qwen4-35B-A3B';
+    const compatible=width===2048&&layers===40&&
+      (experts===256||(explicit&&experts==null))&&(used===8||(explicit&&used==null));
+    if(compatible&&(explicit||group==='Qwen4'||group==='Qwen4-35B'))
+      return ['Qwen4-35B-A3B','QUASAR'];
+    if(explicit&&variant.toUpperCase()==='QUASAR')
+      return [group,safeFolder('Isolated-'+stem+'-'+width+'-'+layers+'-'+experts+'-'+used)];
+  }
   return [safeFolder(group),safeFolder(variant||meta['general.finetune']||'Base')];
 }
 function directory(rt,parts){
@@ -52,7 +66,7 @@ function migrate(rt,p,model){
       if(!fs.existsSync(dest))publish(p,name,source);
       if(fs.lstatSync(dest).isFile()&&fs.statSync(dest).size===bytes.length&&fs.readFileSync(dest).equals(bytes))break;
       const suffix=' - '+i;
-      name=original.slice(0,64-suffix.length).trimEnd()+suffix;
+      name=original.slice(0,64-suffix.length).replace(/[\uD800-\uDBFF]$/,"").trimEnd()+suffix;
     }
     if(name!==original)changes.set(original,name);
     verified.push(source);
@@ -73,7 +87,7 @@ function discover(rt,models){
   for(const {name} of models){
     try{
       const paths=rt.resolveModelShardPaths(name);
-      const count=Number(/-00001-of-(\d{5})\.gguf$/i.exec(name)?.[1]||1);
+      const count=require('./model-profile.cjs').shard(name)?.total??1;
       if(!paths.length||paths.length!==count)continue;
       const parts=paths.map(inspect),meta=parts[0]?.meta,arch=meta?.['general.architecture'];
       if(!arch||['controlvector','clip','adapter'].includes(arch)||
@@ -106,11 +120,16 @@ function profile(rt,model){
   return p;
 }
 function label(name){
-  if(typeof name!=='string'||!/^[\p{L}\p{N}_ -]{1,64}$/u.test(name)||name!==name.trim()||/^(con|prn|aux|nul|com\d|lpt\d)$/i.test(name))
-    throw Error('名称请用 1–64 个文字、数字、空格或短横线 / Invalid vector name');
+  if(typeof name!=='string'||!name.trim()||name.length>96||!name.isWellFormed())
+    throw Error('名称不能为空，最长 96 个字符 / Enter a name up to 96 characters');
+  if(/[<>:"/\\|?*\x00-\x1f]/u.test(name)||name!==name.trim()||name.endsWith('.'))
+    throw Error('名称不能含 Windows 文件名禁用字符（< > : " / \\ | ? *）、首尾空格或末尾英文句点 / Invalid filename');
+  if(/^(?:con|prn|aux|nul|conin\$|conout\$|com[\d¹²³]|lpt[\d¹²³]) *(?:\.|$)/i.test(name))
+    throw Error('名称属于 Windows 系统保留名，请换一个 / Reserved filename');
   return name;
 }
-function checkVector(p,file){
+function checkVector(p,file,range,measureNorm=false){
+  let squared=0;
   const st=fs.lstatSync(file);
   if(!st.isFile()||st.size>64*1024*1024)throw Error('无效向量文件 / Invalid vector file');
   const info=inspect(file);
@@ -127,9 +146,70 @@ function checkVector(p,file){
       if(fs.readSync(fd,data,0,data.length,info.dataStart+offset)!==data.length||
           !new Float32Array(data.buffer,data.byteOffset,p.width).every(Number.isFinite))
         throw Error('向量数据损坏 / Invalid vector data');
+      if(measureNorm)for(const v of new Float32Array(data.buffer,data.byteOffset,p.width))squared+=v*v;
+      if(range&&new Float32Array(data.buffer,data.byteOffset,p.width).some(v=>v!==0))range.push(index);
     }
   }finally{fs.closeSync(fd);}
-  return seen.size;
+  return measureNorm?Math.sqrt(squared):seen.size;
+}
+// Project independently in each layer. Never amplify a nearly cancelled residual.
+// Two passes of modified Gram-Schmidt keep overlapping reference directions orthogonal.
+function rejectStyle(p,base,axis,risk){
+  checkVector(p,base);
+  const refs=(Array.isArray(axis)?axis:[axis]).map(file=>{
+    checkVector(p,file);
+    const info=inspect(file),bytes=fs.readFileSync(file);
+    return new Map(info.directions.map(d=>[d.key,new Float32Array(bytes.buffer,bytes.byteOffset+info.dataStart+d.offset,p.width)]));
+  });
+  const x=inspect(base),out=fs.readFileSync(base);
+  let energy=0,originalEnergy=0;
+  for(const d of x.directions){
+    const v=new Float32Array(out.buffer,out.byteOffset+x.dataStart+d.offset,p.width);
+    const basis=[];
+    let hard=0;
+    const norm2=w=>w.reduce((s,t)=>s+t*t,0);
+    function remove(w){
+      for(let pass=0;pass<2;pass++)for(const q of basis){
+        let dot=0;
+        for(let i=0;i<w.length;i++)dot+=q[i]*w[i];
+        for(let i=0;i<w.length;i++)w[i]-=dot*q[i];
+      }
+    }
+    for(const ref of refs){
+      if(risk&&ref===refs[refs.length-risk.count])hard=basis.length;
+      if(!ref.has(d.key))throw Error('解耦方向缺少对应层 / Missing projection layer');
+      const w=Float64Array.from(ref.get(d.key)),raw=norm2(w);
+      if(raw<1e-12)throw Error('无效的解耦方向 / Empty direction');
+      remove(w);
+      const n=norm2(w);
+      if(n<=raw*1e-12)continue;
+      const scale=1/Math.sqrt(n);
+      for(let i=0;i<w.length;i++)w[i]*=scale;
+      basis.push(w);
+    }
+    originalEnergy+=norm2(v);
+    const residual=Float64Array.from(v);
+    remove(residual);
+    if(risk){
+      // The user axes stay orthogonal. Only soften the remaining guard subspace.
+      const component=new Float64Array(v.length);
+      for(const q of basis.slice(hard)){
+        const dot=q.reduce((s,x,i)=>s+x*v[i],0);
+        for(let i=0;i<v.length;i++)component[i]+=dot*q[i];
+      }
+      const overlap=Math.min(1,Math.sqrt(norm2(component)/Math.max(norm2(v),1e-15))*3);
+      risk.set(d.key,overlap);
+      for(let i=0;i<v.length;i++)residual[i]+=component[i]*.35*(1-overlap);
+    }
+    v.set(residual);energy+=norm2(v);
+  }
+  if(energy<1e-8)throw Error('参照方向覆盖了整个目标向量 / Collinear directions');
+  const scale=Math.sqrt(originalEnergy/energy);
+  for(const d of x.directions){
+    const v=new Float32Array(out.buffer,out.byteOffset+x.dataStart+d.offset,p.width);
+    for(let i=0;i<v.length;i++)v[i]*=scale;
+  }
+  return out;
 }
 function publish(p,name,file){
   const target=path.join(p.dir,label(name)+'.gguf');
@@ -147,7 +227,7 @@ function singleState(rt,model){
   const mode=current?c.controlVectorMode:c.controlVectorModes?.[model];
   const {isControlVectorCompatible}=require('./runtime.cjs');
   return {file:file||'',blend:!!c.blendVectors?.[model],enabled:!!enabled,scale:scale??1,mode:mode||'add',
-    files:rt.controlVectors().map(({name})=>({name,labels:c.vectorLabels?.[JSON.stringify(['shared',name])],compatible:isControlVectorCompatible(model,name)}))};
+    files:rt.controlVectors().map(({name})=>({name,labels:c.vectorLabels?.[JSON.stringify(['shared',name])],compatible:rt.vectorFits?.(model,name)??isControlVectorCompatible(model,name)}))};
 }
 function singleConfig(rt,{model,file,enabled,scale,mode}){
   if(!rt.models().some(m=>m.name===model))throw Error('找不到模型 / Missing model');
@@ -215,6 +295,7 @@ function updatedStyles(rt,p,name,newName){
 }
 function renameStyle(rt,{model,name,newName}){
   const {p,file}=styleFile(rt,model,name);
+  if(/\.gguf$/i.test(newName))throw Error('请省略 .gguf 扩展名 / Omit .gguf');
   const filename=label(newName)+'.gguf',target=path.join(p.dir,filename);
   if(file===target)return;
   const fold=s=>s.normalize('NFC').toLowerCase();
@@ -246,11 +327,12 @@ function list(rt,model){
   const rows=files.map(file=>{
     const name=file.slice(0,-5);
     const saved=rt.config.styleVectors?.[model]?.find(x=>x.name===name);
-    let layers=0;
-    try{label(name);layers=checkVector(p,path.join(p.dir,file));}catch{}
-    return {name,labels:rt.config.vectorLabels?.[JSON.stringify([p.parts,name])],layers,enabled:!!layers&&!!saved?.enabled,scale:saved?.scale??0.5};
+    let layers=0;const range=[];
+    try{label(name);layers=checkVector(p,path.join(p.dir,file),range);}catch{}
+    const span=range.length?[Math.min(...range),Math.max(...range)]:null;
+    return {name,span,full:range.length===p.layers-1,labels:rt.config.vectorLabels?.[JSON.stringify([p.parts,name])],layers,enabled:!!layers&&!!saved?.enabled,scale:saved?.scale??0.5};
   });
-  return {rows,single:singleState(rt,model),library:p.parts.join(' / '),arch:p.arch,width:p.width,layers:p.layers,legacy:model===rt.config.model?
+  return {rows,single:singleState(rt,model),library:p.parts.join(' / ')==='Qwen4-35B-A3B / QUASAR'?'Qwen4-35B-A3B / 共享':p.parts.join(' / '),arch:p.arch,width:p.width,layers:p.layers,legacy:model===rt.config.model?
     !!rt.config.controlVectorEnabled:!!rt.config.controlVectorEnabledModels?.[model]};
 }
 function normalize(rows){
@@ -274,10 +356,13 @@ function save(rt,{model,rows,single}){
     next.blendVectors={...cfg.blendVectors,[model]:single.blend===true||single.mode==='project'};
     if(!next.blendVectors[model]&&next.controlVectorEnabledModels[model]&&active(items).length)throw Error('请先归零互斥的向量 / Reset conflicting sliders first');
   }
-  if(!single&&active(items).length){
+  if(!single&&active(items).length&&!cfg.blendVectors?.[model]&&
+     (model===cfg.model?cfg.controlVectorMode:cfg.controlVectorModes?.[model])!=='project'){
     if(model===cfg.model)next.controlVectorEnabled=false;
     next.controlVectorEnabledModels={...cfg.controlVectorEnabledModels,[model]:false};
   }
+  if(!single&&(model===cfg.model?cfg.controlVectorMode:cfg.controlVectorModes?.[model])==='project')
+    next.blendVectors={...cfg.blendVectors,[model]:true};
   rt.persistConfig(next);
 }
 function mixArgs(rt,model){
@@ -288,8 +373,12 @@ function mixArgs(rt,model){
   if(!rows.length)return [];
   return rows.flatMap(x=>{
     const file=path.join(p.dir,x.name+'.gguf');
-    checkVector(p,file);
-    return ['--control-vector-scaled',file,String(x.scale)];
+    // One global factor preserves the layer profile, including capability protection.
+    const norm=checkVector(p,file,null,true);
+    if(!norm)return [];
+    const factor=x.scale*(7/norm);
+    if(!Number.isFinite(Math.fround(factor)))throw Error('向量模长过小 / Vector norm too small');
+    return ['--control-vector-scaled',file,String(factor)];
   });
 }
 function corpus(file){
@@ -308,6 +397,7 @@ function pairs(pos,neg){
   return a.flatMap((x,i)=>[x,b[i]]);
 }
 const corpusDir=rt=>path.join(rt.root,'data','vector-corpora');
+const locks=require('./vector-locks.cjs');
 function readBatch(rt,name){
   const file=path.join(corpusDir(rt),label(name)+'.json');
   const st=fs.lstatSync(file);
@@ -316,6 +406,7 @@ function readBatch(rt,name){
   if(!Array.isArray(data.styles)||!Array.isArray(data.samples)||data.samples.some(x=>
     typeof x.question!=='string'||![0,1].includes(x.first)||!Array.isArray(x.answers)||
     x.answers.length!==2||x.answers.some(a=>typeof a!=='string'||!a.trim()||a.length>50000)))throw Error('Invalid pairs');
+  for(const sample of data.samples)delete sample.locks;
   return data;
 }
 const questionKey=q=>q.normalize('NFKC').replace(/\s/g,'').replace(/[?!.。]+$/u,'').toLowerCase()||q.trim();
@@ -366,12 +457,24 @@ function baselineCount(rt){
 function rewritePlan(rt,req,prior){
   const previous=prior?.samples.map(x=>x.question)||[];
   const originals=baselineRows(req.questions||path.join(rt.root,'data','answers.json'),previous);
-  const fresh=[...originals.keys()],count=req.questions?fresh.length:prior?req.target-previous.length:req.count??fresh.length;
+  const lockMap=new Map(),overrides=new Map(Object.entries(req.keepRanges||{}));
+  for(const [q,a] of originals){
+    const key=locks.id(q,a);
+    const ranges=overrides.has(key)?locks.validate(a,overrides.get(key)):locks.detect(a);
+    overrides.delete(key);
+    if(!/[\p{L}\p{N}]/u.test(locks.outside(a,ranges))&&ranges.length)originals.delete(q);
+    else lockMap.set(q,ranges);
+  }
+  if(overrides.size)throw Error('底稿已变动，请重新选择保留范围 / Recheck protected sections');
+  const fresh=[...originals.keys()],count=req.questions?fresh.length:prior?req.target-previous.length:Math.min(req.count??fresh.length,fresh.length);
   if(!Number.isInteger(count)||count<1||count>fresh.length||count+previous.length>512)throw Error('新题不足 / Not enough new questions');
-  const prompts=count===1?fresh.slice(0,1):require('./vector-sampler.cjs').sample(fresh,count,undefined,previous);
+  const sampler=require('./vector-sampler.cjs');
+  const answers=new Map(originals);
+  for(const x of prior?.samples||[])answers.set(x.question,x.answers[1]);
+  const prompts=count===1?sampler.priority(fresh,previous,answers).slice(0,1):sampler.sample(fresh,count,undefined,previous,answers);
   const direction=prior?.styles[0]??req.direction;
   const plan=require('./vector-calibration.cjs').prepare({direction,captureMode:'auto'},()=>prompts,true);
-  return {...plan,originals:prompts.map(q=>originals.get(q)),partialOK:true,collect:true,append:!!prior};
+  return {...plan,originalLocks:prompts.map(q=>lockMap.get(q)),originals:prompts.map(q=>originals.get(q)),partialOK:true,collect:true,append:!!prior};
 }
 function corpusPlan(rt,req,loadPresets=presets){
   const {prepare}=require('./vector-calibration.cjs');
@@ -384,10 +487,13 @@ function corpusPlan(rt,req,loadPresets=presets){
       const count=req.rework;
       if(!Number.isInteger(count)||count<1||count>samples.length)throw Error('Invalid count');
       const prompts=samples.map(x=>x.question);
-      const chosen=count===1?[prompts[Math.floor(Math.random()*prompts.length)]]:
-        require('./vector-sampler.cjs').sample(prompts,count);
+      const sampler=require('./vector-sampler.cjs'),answers=new Map(samples.map(x=>[x.question,x.answers[1]]));
+      const chosen=count===1?sampler.priority(prompts,[],answers).slice(0,1):
+        sampler.sample(prompts,count,undefined,[],answers);
       plan=prepare({direction:req.direction},()=>chosen,true);
-      plan.originals=chosen.map(q=>samples.find(x=>x.question===q).answers[1]);
+      const source=chosen.map(q=>samples.find(x=>x.question===q));
+      plan.originals=source.map(x=>x.answers[1]);
+      plan.originalLocks=source.map(x=>locks.detect(x.answers[1]));
     }else plan=rewritePlan(rt,req,{samples,styles:[req.direction]});
     return {...plan,collect:true,partialOK:true,append:false,labels,seed:samples,
       origin:{name:req.mixFrom,styles}};
@@ -402,8 +508,16 @@ function corpusPlan(rt,req,loadPresets=presets){
     const options=styles.length===1?{...req,direction:styles[0]}:{...req,positiveStyle:styles[0],negativeStyle:styles[1],lengthAxis};
     const previous=samples.map(x=>x.question);
     if(!req.append){
-      const plan=prepare(options,()=>previous,true);
-      return {...plan,samples,labels:endpoints(labels),partialOK:new Set(samples.map(x=>x.first)).size===1};
+      const originals=new Map(samples.map(x=>[x.question,x.answers[1]]));
+      const order=styles.length===1?require('./vector-sampler.cjs').priority(previous,[],originals):previous;
+      // Imported corpora may contain multiple different pairs for one question.
+      const byQuestion=new Map();
+      for(const x of samples){
+        if(!byQuestion.has(x.question))byQuestion.set(x.question,[]);
+        byQuestion.get(x.question).push(x);
+      }
+      const plan=prepare(options,()=>order,true);
+      return {...plan,samples:order.map(q=>byQuestion.get(q).shift()),labels:endpoints(labels),partialOK:new Set(samples.map(x=>x.first)).size===1};
     }
     if(model!==req.model)throw Error('请使用原语料模型 / Use the original corpus model');
     const seen=new Set(previous.map(questionKey));
@@ -457,7 +571,7 @@ function storeBatch(rt,name,model,plan,samples,runId='',partial=false){
     if(!exists||!seen.has(key)){data.samples.push(item);seen.add(key);}
   }
   if(partial)data.partialRun=runId;else delete data.partialRun;
-  const body=JSON.stringify(data,null,2);
+  const body=JSON.stringify(data,(key,value)=>key==="locks"?undefined:value,2);
   if(data.samples.length>512||Buffer.byteLength(body)>48*1024*1024)throw Error('Corpus too large');
   const tmp=path.join(dir,'.corpus-'+crypto.randomBytes(16).toString('hex')+'.part');
   try{
@@ -478,7 +592,7 @@ function previewRows(run){
   const io={},rows=[];
   checkpoints.attach(run,io);
   function include(lines){
-    if(!Array.isArray(lines)||lines.length%2||lines.some(x=>typeof x!=='string'||!/^\d+(?: \d+)+$/.test(x)))
+    if(!Array.isArray(lines)||lines.length%2||lines.some(x=>typeof x!=='string'||!/^\d+(?: -?\d+)+$/.test(x)))
       throw Error('配对记录损坏 / Invalid pair data');
     rows.push(...lines);
   }
@@ -490,6 +604,177 @@ function previewRows(run){
   if(!rows.length)throw Error('尚无完整配对 / No completed pairs yet');
   if(rows.reduce((sum,line)=>sum+line.length,0)>48*1024*1024)throw Error('Batch too large');
   return rows;
+}
+// Keep all layers and the original total energy. Reduce steering near both boundaries.
+function balanceLayers(buffer,info,width,risk){
+  const rows=info.directions.slice().sort((a,b)=>Number(a.key.split('.').pop())-Number(b.key.split('.').pop()));
+  let total=0,after=0;
+  // Use relative depth to keep early routing and the final output layers lightly weighted.
+  // Keep a nonzero floor and restore the original global norm below.
+  const smooth=x=>x>=1?1:x*x*(3-2*x);
+  const layerViews=rows.map((d,i)=>{
+    const v=new Float32Array(buffer.buffer,buffer.byteOffset+info.dataStart+d.offset,width);
+    const depth=(i+.5)/rows.length;
+    let weight=(.01+.99*smooth(depth/.86))**3*(.03+.97*smooth((1-depth)/.26));
+    if(risk){
+      const restore=.35-.2*risk.get(d.key);
+      const old=x=>.2+.8*smooth(x);
+      weight=weight*(1-restore)+restore*.58*old(depth/.32)*old((1-depth)/.18);
+    }
+    for(let j=0;j<v.length;j++){total+=v[j]*v[j];v[j]*=weight;after+=v[j]*v[j];}
+    return v;
+  });
+  if(!(after>0))throw Error('Empty protected vector');
+  // Remove float32 drift from unit-per-layer inputs without rescaling arbitrary imports.
+  const energy=Math.abs(total-rows.length)<1e-7*rows.length?rows.length:total;
+  const norm=Math.sqrt(energy/after);
+  for(const v of layerViews)for(let i=0;i<v.length;i++)v[i]*=norm;
+  return buffer;
+}
+// Spherical interpolation inside the space orthogonal to all user references.
+// Only the ten internal protection axes are softened. Keep the calibrated layer norms.
+function preserveStyle(p,base,refs,limit,rebalance=false,depthBias=0){
+  const envelope=protectedStyle(p,base,refs,4);
+  const source=rejectStyle(p,base,refs.slice(0,-10));
+  const result=rejectStyle(p,base,refs);
+  const info=inspect(base);
+  for(const d of info.directions){
+    const view=b=>new Float32Array(b.buffer,b.byteOffset+info.dataStart+d.offset,p.width);
+    const norm=v=>Math.sqrt(v.reduce((s,x)=>s+x*x,0));
+    const a=view(source),b=view(result),na=norm(a),nb=norm(b);
+    if(!na||nb<1e-7*na){b.set(view(envelope));continue;}
+    const c=Math.min(1,Math.max(0,b.reduce((s,x,i)=>s+x*a[i],0)/(na*nb)));
+    const angle=Math.acos(c);
+    const t=Math.min(angle,limit);
+    const k=angle<1e-6?1:Math.sin(t)/Math.sin(angle);
+    const h=Math.cos(t)-k*c;
+    const depth=(Number(d.key.split('.')[1])-.5)/(p.layers-1);
+    const ratio=norm(view(envelope))/na;
+    // Relative-depth fit for the norm-8 profile. Preserve manual exclusions.
+    const gain=rebalance?ratio**1.65*(.6+depth**4*2):ratio;
+    for(let i=0;i<b.length;i++)b[i]=(h*a[i]+k*(na/nb)*b[i])*gain;
+  }
+  if(rebalance){
+    let a2=0,b2=0;
+    for(const d of info.directions)for(let j=info.dataStart+d.offset;j<info.dataStart+d.offset+p.width*4;j+=4){
+      a2+=source.readFloatLE(j)**2;b2+=result.readFloatLE(j)**2;
+    }
+    if(!(b2>0&&Number.isFinite(b2)))throw Error('Invalid protected vector norm');
+    const scale=Math.sqrt(a2/b2);
+    for(const d of info.directions)for(let j=info.dataStart+d.offset;j<info.dataStart+d.offset+p.width*4;j+=4)
+      result.writeFloatLE(result.readFloatLE(j)*scale,j);
+    // Redistribute energy toward deeper layers without rotating the vectors
+    // away from the user's projection or changing the global slider strength.
+    if(depthBias){
+      // Compute the cosine from layer energies. Different layers occupy
+      // disjoint coordinates, so no extra model passes or vector copies.
+      const profile=info.directions.map(d=>{
+        const v=new Float32Array(result.buffer,result.byteOffset+info.dataStart+d.offset,p.width);
+        return {depth:(Number(d.key.split('.')[1])-.5)/(p.layers-1),
+          squared:v.reduce((s,x)=>s+x*x,0)};
+      });
+      function similarity(bias){
+        let total=0,weighted=0,shifted=0;
+        for(const {depth,squared} of profile){
+          const g=Math.exp(bias*(depth-.8));
+          total+=squared;weighted+=squared*g;shifted+=squared*g*g;
+        }
+        return weighted/Math.sqrt(total*shifted);
+      }
+      // Relative to the previous protection, not to the unprotected style.
+      const cosineFloor=.94;
+      if(similarity(depthBias)<cosineFloor){
+        let lo=0,hi=depthBias;
+        for(let i=0;i<20;i++){
+          const mid=(lo+hi)/2;
+          if(similarity(mid)>=cosineFloor)lo=mid;else hi=mid;
+        }
+        depthBias=lo;
+      }
+      let energy=0;
+      for(const d of info.directions){
+        const v=new Float32Array(result.buffer,result.byteOffset+info.dataStart+d.offset,p.width);
+        const depth=(Number(d.key.split('.')[1])-.5)/(p.layers-1);
+        const gain=Math.exp(depthBias*(depth-.8));
+        for(let i=0;i<v.length;i++){v[i]*=gain;energy+=v[i]*v[i];}
+      }
+      if(!(energy>0&&Number.isFinite(energy)))throw Error('Invalid protected vector norm');
+      const restore=Math.sqrt(a2)/Math.sqrt(energy);
+      for(const d of info.directions)for(let j=info.dataStart+d.offset;j<info.dataStart+d.offset+p.width*4;j+=4)
+        result.writeFloatLE(result.readFloatLE(j)*restore,j);
+    }
+  }
+  return result;
+}
+function protectedStyle(p,base,refs,version=3){
+  if(version===7)return preserveStyle(p,base,refs,.32,true,5);
+  if(version===6)return preserveStyle(p,base,refs,.32,true);
+  if(version===5)return preserveStyle(p,base,refs,.12);
+  if(version===4){
+    // Keep the tested layer norms, never add a component along a rejected direction.
+    const profile=protectedStyle(p,base,refs.slice(0,-3),3);
+    const result=rejectStyle(p,base,refs);
+    const info=inspect(base);
+    for(const d of info.directions){
+      const view=b=>new Float32Array(b.buffer,b.byteOffset+info.dataStart+d.offset,p.width);
+      const norm=v=>Math.sqrt(v.reduce((s,x)=>s+x*x,0));
+      const v=view(result),size=norm(v),target=norm(view(profile));
+      if(size<1e-8*target){v.fill(0);continue;}
+      const factor=size?target/size:0;
+      for(let i=0;i<v.length;i++)v[i]*=factor;
+    }
+    return result;
+  }
+  if(version===2)return balanceLayers(rejectStyle(p,base,refs),inspect(base),p.width);
+  const risk=new Map();
+  risk.count=Math.min(refs.length,require('./vector-guards.cjs').length);
+  return balanceLayers(rejectStyle(p,base,refs,risk),inspect(base),p.width,risk);
+}
+function guardGroups(version,rt){
+  const groups=require('./vector-guards.cjs');
+  if(version===4||version===5||version===6||version===7){
+    const extra=JSON.parse(fs.readFileSync(path.join(rt.root,'data','vector-guards','closure.json'),'utf8'));
+    if(!Array.isArray(extra)||extra.length!==3||extra.some(g=>!Array.isArray(g)||g.length!==4||
+      g.some(x=>!x.question||x.answers?.length!==2||!x.answers.every(a=>typeof a==='string'&&a.length)||!Number.isInteger(x.focus))))
+      throw Error('能力保护校准数据不完整');
+    return groups.concat(extra);
+  }
+  return version===2?groups.map(group=>group.map(({focus,...sample})=>sample)):groups;
+}
+function guardFiles(rt,p,version){
+  const groups=guardGroups(version,rt);
+  const shards=rt.resolveModelShardPaths(p.model).map(file=>{
+    const st=fs.statSync(file);
+    return [path.basename(file),st.size,st.mtimeMs];
+  });
+  const key=crypto.createHash('sha256').update(JSON.stringify([1,shards,groups])).digest('hex');
+  return groups.map((_,i)=>path.join(rt.root,'data','vector-guards',key,i+'.gguf'));
+}
+function cacheGuards(rt,p,refs,version){
+  const files=guardFiles(rt,p,version);
+  if(refs.length!==files.length)throw Error('Incomplete protection group');
+  refs.forEach(file=>checkVector(p,file));
+  for(const [i,file] of files.entries()){
+    fs.mkdirSync(path.dirname(file),{recursive:true});
+    const tmp=file+'.'+crypto.randomUUID()+'.part';
+    try{fs.copyFileSync(refs[i],tmp,fs.constants.COPYFILE_EXCL);fs.renameSync(tmp,file);}
+    finally{if(fs.existsSync(tmp))fs.unlinkSync(tmp);}
+  }
+}
+function addGuards(rt,p,plan){
+  if(plan.collect||plan.baseline||!plan.samples?.length)throw Error('保护能力需要已保存的语料');
+  plan.protectSkills=true;
+  try{
+    for(const file of guardFiles(rt,p,plan.guardVersion))checkVector(p,file);
+    return;
+  }catch{/* Missing or stale cache. Extract all reference directions together. */}
+  plan.guardStart=plan.splitAts?.length||0;
+  for(const group of guardGroups(plan.guardVersion,rt)){
+    (plan.splitAts??=[]).push(plan.samples.length);
+    plan.splitAt=plan.splitAts[0];
+    plan.samples=plan.samples.concat(group);
+    plan.prompts=plan.prompts.concat(group.map(x=>x.question));
+  }
 }
 class Forge {
   constructor(rt,launch=spawn){
@@ -505,9 +790,9 @@ class Forge {
     checkpoints.attach(run,io);
     return saveProgress(this.rt,run,io);
   }
-  async review({name,limit,ignore,length,save,hash,output}){
+  async review({name,limit,ignore,protect,length,save,hash,output}){
     const file=this.batchFile(name);
-    const result=await require('./corpus-review.cjs').review(file,{limit,ignore,length,save,hash});
+    const result=await require('./corpus-review.cjs').review(file,{limit,ignore,protect,length,save,hash});
     if(save){
       const dest=label(output);
       if(this.controller||this.pending().some(j=>j.collect&&j.name===dest))throw Error('任务占用 / Job running');
@@ -524,10 +809,21 @@ class Forge {
     }
     return result;
   }
+  originalSections(file){
+    const originals=baselineRows(file||path.join(this.rt.root,'data','answers.json'));
+    return Array.from(originals,([question,text])=>({
+      question,text,key:locks.id(question,text),ranges:locks.detect(text)
+    }));
+  }
   mixInfo(name){
     const {model,samples,styles}=readBatch(this.rt,name);
     let fresh=0;
-    try{fresh=baselineRows(path.join(this.rt.root,'data','answers.json'),samples.map(x=>x.question)).size;}catch{}
+    try{
+      for(const a of baselineRows(path.join(this.rt.root,'data','answers.json'),samples.map(x=>x.question)).values()){
+        const ranges=locks.detect(a);
+        if(!ranges.length||/[\p{L}\p{N}]/u.test(locks.outside(a,ranges)))fresh++;
+      }
+    }catch{}
     return {model,count:samples.length,direction:styles[0],fresh:Math.min(fresh,512-samples.length)};
   }
   batchInfo(name){
@@ -572,12 +868,33 @@ class Forge {
     if(preview){
       if(!run||run.plan.collect)throw Error('Invalid vector checkpoint');
       rows=previewRows(run);
-      const prefix=name.slice(0,40).trimEnd()+' - 试用 '+rows.length/2+'对';
+      const prefix=name.slice(0,40).replace(/[\uD800-\uDBFF]$/,"").trimEnd()+' - 试用 '+rows.length/2+'对';
       name=prefix;
       for(let i=2;fs.existsSync(path.join(p.dir,name+'.gguf'));i++)name=prefix+' '+i;
     }
     const {calibrate,runner}=require('./vector-calibration.cjs');
     const plan=run?.plan??(req.baseline?baselinePlan(this.rt):corpusPlan(this.rt,req));
+    if(req.selectFrom||plan.selectFrom)throw Error('已有向量仅支持风格解耦 / Only style removal is available for existing vectors');
+    if(!run&&!plan.collect&&req.subtractFrom)plan.subtractFrom=label(req.subtractFrom);
+    if(!run){
+      const axes=req.axisBatches??(req.axisBatch?[req.axisBatch]:[]);
+      if(!Array.isArray(axes)||new Set(axes).size!==axes.length)throw Error('解耦参照重复或无效');
+      for(const name of axes){
+        if(!req.batch||plan.collect||plan.baseline||!plan.samples?.length||name===req.batch)
+          throw Error('主语料与参照语料不能重复 / Choose distinct corpora');
+        const ref=corpusPlan(this.rt,{batch:label(name)});
+        if(!ref.samples?.length)throw Error('语料为空 / Empty corpus');
+        (plan.splitAts??=[]).push(plan.samples.length);
+        plan.splitAt=plan.splitAts[0];
+        plan.samples=plan.samples.concat(ref.samples);
+        plan.prompts=plan.prompts.concat(ref.prompts);
+        if(plan.prompts.length>512)throw Error('所选语料合计最多 512 对 / Maximum 512 pairs combined');
+      }
+      if(axes.length)plan.axisBatches=axes;
+      if(req.protectSkills===true){plan.guardVersion=7;addGuards(this.rt,p,plan);}
+    }
+    if(preview&&plan.splitAt)throw Error('组合炼制请继续完整任务 / Resume the combined job');
+    if(plan.subtractFrom)checkVector(p,path.join(p.dir,label(plan.subtractFrom)+'.gguf'));
     if(!run&&this.pending().some(j=>!!j.baseline===!!plan.baseline&&j.name===name&&j.collect===!!plan.collect&&(j.collect||j.model===p.model)))
       throw Error('有同名进度，请继续或删除进度 / Resume or discard the existing job');
     const exists=plan.collect&&!plan.baseline&&fs.existsSync(path.join(corpusDir(this.rt),name+'.json'));
@@ -598,7 +915,7 @@ class Forge {
     this.controller=controller;
     this.state={phase:'running',model:p.model,library:p.parts.join(' / '),name,baseline:!!plan.baseline,collect:!!plan.collect,append:!!plan.append,total:1,done:0,stage:'loading'};
     if(preview)Object.assign(this.state,{preview:true,stage:'extract',total:rows.length/2});
-    const task=preview?io.extract(rows,'final',done=>{this.state.done=done;}):calibrate(plan,p.model,io);
+    const task=preview?io.extract(rows,'final',done=>{this.state.done=done;}):calibrate(plan,p.source||p.model,io);
     this.finished=task.then(samples=>{
       controller.signal.throwIfAborted();
       if(plan.baseline){
@@ -607,8 +924,21 @@ class Forge {
       }else if(plan.collect){
         this.state.pairs=storeBatch(this.rt,name,p.model,plan,samples,run.id);
       }else{
-        publish(p,name,path.join(cwd,'final.gguf'));
-        if(plan.labels)rename(this.rt,{model:p.model,name,labels:plan.labels});
+        const final=path.join(cwd,'final.gguf');
+        const refs=(plan.splitAts??(plan.splitAt?[plan.splitAt]:[])).map((_,i)=>path.join(cwd,i?'axis-'+(i+1)+'.gguf':'initial.gguf'));
+        if(plan.protectSkills){
+          if(plan.guardStart!=null){
+            try{cacheGuards(this.rt,p,refs.slice(plan.guardStart),plan.guardVersion??2);}catch{this.state.cacheMiss=true;}
+          }else refs.push(...guardFiles(this.rt,p,plan.guardVersion??2));
+        }
+        const base=plan.subtractFrom?path.join(p.dir,label(plan.subtractFrom)+'.gguf'):final;
+        if(plan.subtractFrom)refs.unshift(final);
+        if(refs.length){
+          fs.writeFileSync(final,plan.protectSkills?protectedStyle(p,base,refs,plan.guardVersion??2):rejectStyle(p,base,refs));
+          delete this.state.layerStats;
+        }
+        publish(p,name,final);
+        if(!plan.subtractFrom&&plan.labels)rename(this.rt,{model:p.model,name,labels:plan.labels});
       }
       if(!preview)try{checkpoints.discard(this.rt,run.id);}catch{this.state.cleanupPending=true;}
       this.state.done=this.state.total;
@@ -664,4 +994,4 @@ class Forge {
     return this.status();
   }
 }
-module.exports={baselineCount,presets,renameStyle,deleteStyle,rename,corpusPlan,storeBatch,discover,saveSingle,libraryParts,profile,publish,list,save,mixArgs,Forge,pairs};
+module.exports={balanceLayers,protectedStyle,guardFiles,cacheGuards,addGuards,rejectStyle,baselineCount,presets,renameStyle,deleteStyle,rename,corpusPlan,storeBatch,discover,saveSingle,libraryParts,profile,publish,list,save,mixArgs,Forge,pairs};

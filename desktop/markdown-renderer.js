@@ -185,10 +185,10 @@ function _markdownFull(text){
   const blocks=[];
   const pushSvgCard=(svgCode)=>{
     const m=String(svgCode||'').match(/<svg[\s\S]*?<\/svg>/i);
-    const clean=sanitizeSvgClient(m?m[0]:svgCode);
+    const clean=sanitizeSvgClient(m?m[0]:svgCode).replace(/^<svg\b(?![^>]*\sxmlns\s*=)/i,'<svg xmlns="http://www.w3.org/2000/svg"');
     const b64=btoa(unescape(encodeURIComponent(clean)));
     const i=blocks.length;
-    blocks.push(`<div class="svg-card"><div class="svg-canvas">${clean}</div><div class="svg-actions"><button type="button" data-full-svg="${b64}">${esc(t("全屏预览"))}</button><button type="button" data-copy-svg="${b64}">${esc(t("复制 SVG 源码"))}</button><button type="button" data-save-svg="${b64}">${esc(t("保存 .svg"))}</button></div></div>`);
+    blocks.push(`<div class="svg-card"><div class="svg-canvas"><img alt="SVG" style="max-width:100%;height:auto" src="data:image/svg+xml;base64,${b64}"></div><div class="svg-actions"><button type="button" data-full-svg="${b64}">${esc(t("全屏预览"))}</button><button type="button" data-copy-svg="${b64}">${esc(t("复制 SVG 源码"))}</button><button type="button" data-save-svg="${b64}">${esc(t("保存 .svg"))}</button></div></div>`);
     return `\n\n@@BLOCK${i}@@\n\n`;
   };
   let raw=String(text||'').replace(/```svg\s+([a-zA-Z_:][\s\S]*?>)/gi,'```svg\n<svg $1');
@@ -199,7 +199,8 @@ function _markdownFull(text){
       if(mSvg)return pushSvgCard(mSvg);
     }
     const isHtmlApp=/<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<script[\s>]|<canvas[\s>]|<style[\s>]/i.test(code);
-    if((/^(svg|xml|html)?$/i.test(trimLang))&&/<svg[\s>][\s\S]*?<\/svg>/i.test(code)&&!isHtmlApp){
+    const svgRoot=/^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(code);
+    if((/^(svg|xml|html)?$/i.test(trimLang))&&/<svg[\s>][\s\S]*?<\/svg>/i.test(code)&&(svgRoot||!isHtmlApp)){
       return pushSvgCard(code);
     }
     const i=blocks.length;
@@ -279,17 +280,17 @@ function _markdownFull(text){
       blocks.push(`<div class="tool-audio-card"><div class="tool-audio-head"><span class="tool-file-name">${esc(label)}</span><span class="model-badge">${esc(ext)}</span></div><audio class="tool-audio-player" controls preload="metadata" src="${esc(audioSrc)}"></audio><div class="tool-file-actions"><button type="button" data-save-file="${esc(cleanPath)}">${esc(t("另存为"))}</button><button type="button" data-open-folder="${esc(cleanPath)}">${esc(t("所在文件夹"))}</button></div></div>`);
       return `\n\n@@BLOCK${i}@@\n\n`;
     }
-    const prevRe=/\.(pptx|docx|xlsx|pdf|csv|tsv|md|txt|json|py|js|ts|css|xml|log)$/i;
+    const prevRe=/\.(glb|obj|pptx|docx|xlsx|pdf|csv|tsv|md|txt|json|py|js|ts|css|xml|log)$/i;
     const prevMatch=(label.match(prevRe)||cleanPath.trim().match(prevRe));
     const canPrev=!!prevMatch;
     const prevLabel=prevMatch?(prevMatch[1].toLowerCase()==='pptx'?t('预览 PPT'):(prevMatch[1].toLowerCase()==='docx'?t('预览 Word'):(prevMatch[1].toLowerCase()==='xlsx'?t('预览表格'):t('预览')))):t('预览');
-    blocks.push(`<div class="tool-file-card"><span class="tool-file-name">${esc(label)}</span><div class="tool-file-actions">${canPrev?`<button type="button" class="primary-mini" data-preview-file="${esc(cleanPath)}" data-preview-name="${esc(label)}">${prevLabel}</button>`:""}<button type="button" class="${canPrev?"":"primary-mini"}" data-open-file="${esc(cleanPath)}">${esc(t("打开文件"))}</button><button type="button" data-save-file="${esc(cleanPath)}">${esc(t("另存为"))}</button><button type="button" data-open-folder="${esc(cleanPath)}">${esc(t("所在文件夹"))}</button></div></div>`);
+    blocks.push(`<div class="tool-file-card"><span class="tool-file-name">${esc(label)}</span><div class="tool-file-actions">${canPrev?`<button type="button" class="primary-mini" data-preview-file="${esc(cleanPath)}" data-preview-name="${esc(label)}">${prevLabel}</button>`:""}${/\.(glb|obj)$/i.test(cleanPath)?'':`<button type="button" class="${canPrev?"":"primary-mini"}" data-open-file="${esc(cleanPath)}">${esc(t("打开文件"))}</button>`}<button type="button" data-save-file="${esc(cleanPath)}">${esc(t("另存为"))}</button><button type="button" data-open-folder="${esc(cleanPath)}">${esc(t("所在文件夹"))}</button></div></div>`);
     return `\n\n@@BLOCK${i}@@\n\n`;
   };
   raw=raw.replace(/!\[([^\]]*)\]\((?:local-file:\/\/|file:\/\/\/)([^)]+)\)/g,(_,alt,enc)=>{
     const i=blocks.length;let full=enc;try{full=decodeURIComponent(enc);}catch{}
     const src='file:///'+full.replace(/\\/g,'/').replace(/^\/+/,'').split('/').map((s,i)=>!i&&/^[a-z]:$/i.test(s)?s:encodeURIComponent(s)).join('/');
-    blocks.push(`<div class="tool-image-card"><img src="${esc(src)}" alt="${esc(alt||t("生成图片"))}" data-preview-local="${esc(full)}"><div class="tool-file-actions"><button type="button" data-image-meta="${esc(full)}">${esc(t("生成参数"))}</button>${/(?:^|[\\/])sd_[^\\/]+\.png$/i.test(full)?`<button type="button" data-refine-image="${esc(full)}">${esc(t("高清精修"))}</button>`:''}<button type="button" data-save-file="${esc(full)}">${esc(t("另存为"))}</button><button type="button" data-open-folder="${esc(full)}">${esc(t("打开所在文件夹"))}</button></div></div>`);
+    blocks.push(`<div class="tool-image-card"><img src="${esc(src)}" alt="${esc(alt||t("生成图片"))}" data-preview-local="${esc(full)}"><div class="tool-file-actions">${/(?:^|[\\/])gemini_[\da-f-]+\.png$/i.test(full)?'<span>Gemini Web</span>':`<button type="button" data-image-meta="${esc(full)}">${esc(t("生成参数"))}</button>`}${/(?:^|[\\/])sd_[^\\/]+\.png$/i.test(full)?`<button type="button" data-refine-image="${esc(full)}">${esc(t("高清精修"))}</button>`:''}<button type="button" data-save-file="${esc(full)}">${esc(t("另存为"))}</button><button type="button" data-open-folder="${esc(full)}">${esc(t("打开所在文件夹"))}</button></div></div>`);
     return `\n\n@@BLOCK${i}@@\n\n`;
   });
   raw=raw.replace(/\[tool-file:([^|\]]+)\|([^\]]+)\]/g,(_,enc,name)=>{

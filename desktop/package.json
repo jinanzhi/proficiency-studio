@@ -1,6 +1,6 @@
 {
   "name": "proficiency-studio",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "熟练度系统 · 独立本地 AI 工作台",
   "main": "./bootstrap.cjs",
   "private": true,
@@ -33,6 +33,10 @@
     "files": [
       "**/*",
       "!**/*.test.cjs",
+      "!data/**",
+      "!**/*.sqlite*",
+      "!**/*.log",
+      "!**/.env*",
       "!node_modules/.cache/**",
       "!**/__pycache__/**"
     ],

@@ -15,8 +15,17 @@ class WorkspaceStore{
       CREATE TABLE IF NOT EXISTS sidebar_section(id TEXT PRIMARY KEY,name TEXT NOT NULL,created INTEGER NOT NULL);`);
     if(!this.db.prepare('PRAGMA table_info(session)').all().some(c=>c.name==='section_id'))this.db.exec('ALTER TABLE session ADD COLUMN section_id TEXT REFERENCES sidebar_section(id) ON DELETE SET NULL');
     if(!this.db.prepare('PRAGMA table_info(session)').all().some(c=>c.name==='deleted_at'))this.db.exec('ALTER TABLE session ADD COLUMN deleted_at INTEGER');
-    for(const [table,name,type] of [['project','icon',"TEXT NOT NULL DEFAULT 'folder'"],['project','color',"TEXT NOT NULL DEFAULT '#d97757'"],['session','provider_id',"TEXT NOT NULL DEFAULT 'local'"],['session','model',"TEXT NOT NULL DEFAULT ''"],['message','attachments',"TEXT NOT NULL DEFAULT '[]'"],['message','model',"TEXT NOT NULL DEFAULT ''"],['session','last_tokens',"INTEGER NOT NULL DEFAULT 0"],['session','last_limit',"INTEGER NOT NULL DEFAULT 0"]])if(!this.db.prepare(`PRAGMA table_info(${table})`).all().some(c=>c.name===name))this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+    for(const [table,name,type] of [['project','icon',"TEXT NOT NULL DEFAULT 'folder'"],['project','color',"TEXT NOT NULL DEFAULT '#d97757'"],['session','provider_id',"TEXT NOT NULL DEFAULT 'local'"],['session','model',"TEXT NOT NULL DEFAULT ''"],['message','web_images',"TEXT NOT NULL DEFAULT '[]'"],['message','attachments',"TEXT NOT NULL DEFAULT '[]'"],['message','model',"TEXT NOT NULL DEFAULT ''"],['session','last_tokens',"INTEGER NOT NULL DEFAULT 0"],['session','last_limit',"INTEGER NOT NULL DEFAULT 0"]])if(!this.db.prepare(`PRAGMA table_info(${table})`).all().some(c=>c.name===name))this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
     this.db.exec(`CREATE TABLE IF NOT EXISTS attachment(id TEXT PRIMARY KEY,name TEXT NOT NULL,mime TEXT NOT NULL,size INTEGER NOT NULL,file TEXT NOT NULL,text TEXT NOT NULL DEFAULT '',preview TEXT NOT NULL DEFAULT '');CREATE TABLE IF NOT EXISTS context_summary(session_id TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE,through_id TEXT NOT NULL,summary TEXT NOT NULL,updated INTEGER NOT NULL);`);
+    this.db.exec(`CREATE TABLE IF NOT EXISTS session_branch(
+      child TEXT PRIMARY KEY REFERENCES session(id) ON DELETE CASCADE,
+      parent TEXT REFERENCES session(id) ON DELETE SET NULL,
+      origin TEXT REFERENCES message(id) ON DELETE SET NULL);
+      CREATE INDEX IF NOT EXISTS branch_parent ON session_branch(parent);
+      CREATE TABLE IF NOT EXISTS turn_queue(
+      seq INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES session(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, content TEXT NOT NULL, provider TEXT NOT NULL, model TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS queue_session ON turn_queue(session_id,seq);`);
     this.db.exec(`CREATE INDEX IF NOT EXISTS idx_message_session_created ON message(session_id, created);
       CREATE INDEX IF NOT EXISTS idx_session_list ON session(deleted_at, pinned, updated);`);
     this.migrateContext(fts);
@@ -142,6 +151,23 @@ class WorkspaceStore{
     this.db.prepare('UPDATE session SET deleted_at=? WHERE project_id=? AND deleted_at IS NULL').run(Date.now(),id);
     this.db.prepare('DELETE FROM project WHERE id=?').run(id);
   })();}
+  queue(id){
+    return this.db.prepare('SELECT * FROM turn_queue WHERE session_id=? ORDER BY seq').all(id);
+  }
+  enqueue(id,kind,content,provider,model){
+    if(!['steer','follow'].includes(kind)||typeof content!=='string'||!content.trim()||content.length>16000)throw Error('请输入 1–16000 字 / Enter 1–16000 characters');
+    if(this.queue(id).length>=12)throw Error('队列已满 / Queue full');
+    this.db.prepare('INSERT INTO turn_queue(session_id,kind,content,provider,model) VALUES(?,?,?,?,?)').run(id,kind,content.trim(),provider,model);
+    return this.queue(id);
+  }
+  dequeue(id,seq){
+    return this.db.prepare('DELETE FROM turn_queue WHERE session_id=? AND seq=?').run(id,seq).changes;
+  }
+  branches(id){
+    return this.db.prepare(`SELECT s.id,s.title,b.parent,b.origin FROM session_branch b
+      JOIN session s ON s.id=CASE WHEN b.child=? THEN b.parent ELSE b.child END
+      WHERE (b.child=? OR b.parent=?) AND s.deleted_at IS NULL ORDER BY s.created`).all(id,id,id);
+  }
   sessionCreate(p={}){const id=randomUUID(),now=Date.now();this.db.prepare('INSERT INTO session(id,title,project_id,pinned,archived,created,updated,section_id) VALUES(?,?,?,?,?,?,?,?)').run(id,p.title?this.name(p.title):'新对话',p.projectId||null,0,0,now,now,p.projectId?null:p.sectionId||null);return id;}
   sessionUpdate(p){const row=this.db.prepare('SELECT * FROM session WHERE id=?').get(p.id);if(!row)throw Error('会话不存在');let project=p.projectId===undefined?row.project_id:p.projectId||null,section=p.sectionId===undefined?row.section_id:p.sectionId||null;if(p.projectId) section=null;if(p.sectionId)project=null;this.db.prepare('UPDATE session SET title=?,project_id=?,section_id=?,pinned=?,archived=?,updated=? WHERE id=?').run(p.title===undefined?row.title:this.name(p.title),project,section,p.pinned===undefined?row.pinned:+!!p.pinned,p.archived===undefined?row.archived:+!!p.archived,Date.now(),p.id);}
   sectionSave(p){const id=p.id||randomUUID();this.db.prepare('INSERT INTO sidebar_section VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name').run(id,this.name(p.name),Date.now());return id;}
@@ -156,11 +182,12 @@ class WorkspaceStore{
     const row=this.db.prepare('SELECT state FROM task_progress WHERE session_id=?').get(id);
     return row?JSON.parse(row.state):null;
   }
-  session(id,{recycled=false}={}){const session=this.db.prepare('SELECT * FROM session WHERE id=?').get(id);if(!session||(!recycled&&session.deleted_at!==null))throw Error('会话不存在或已移入回收仓');return {...session,messages:this.db.prepare('SELECT * FROM message WHERE session_id=? ORDER BY created,rowid').all(id).map(m=>({...m,attachments:JSON.parse(m.attachments||'[]').map(id=>this.attachment(id)).filter(Boolean)})),context:this.context(id),task:this.taskProgress(id)};}
+  session(id,{recycled=false}={}){const session=this.db.prepare('SELECT * FROM session WHERE id=?').get(id);if(!session||(!recycled&&session.deleted_at!==null))throw Error('会话不存在或已移入回收仓');return {...session,queue:this.queue(id),branches:this.branches(id),messages:this.db.prepare('SELECT * FROM message WHERE session_id=? ORDER BY created,rowid').all(id).map(m=>({...m,attachments:JSON.parse(m.attachments||'[]').map(id=>this.attachment(id)).filter(Boolean)})),context:this.context(id),task:this.taskProgress(id)};}
   attachment(id){const a=this.db.prepare('SELECT * FROM attachment WHERE id=?').get(id);if(!a)return null;const {file,text,...metadata}=a;return metadata;}
   attachmentDigest(id){const row=this.db.prepare('SELECT * FROM attachment_digest WHERE attachment_id=?').get(id);if(!row)return null;return {...row,sections:JSON.parse(row.sections||'[]')};}
   saveAttachmentDigest(id,overview,sections){this.db.prepare('INSERT INTO attachment_digest VALUES(?,?,?,?) ON CONFLICT(attachment_id) DO UPDATE SET overview=excluded.overview,sections=excluded.sections,updated=excluded.updated').run(id,String(overview||''),JSON.stringify(sections||[]),Date.now());}
   sessionModel(id,provider,model){this.db.prepare('UPDATE session SET provider_id=?,model=? WHERE id=?').run(provider,model,id);}
+  webImages(id,rows){this.db.prepare('UPDATE message SET web_images=? WHERE id=?').run(JSON.stringify(rows),id);}
   messageAttachments(id,ids){this.db.prepare('UPDATE message SET attachments=? WHERE id=?').run(JSON.stringify(ids),id);}
   saveSummary(id,through,summary){this.db.prepare('INSERT INTO context_summary VALUES(?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET through_id=excluded.through_id,summary=excluded.summary,updated=excluded.updated').run(id,through,summary,Date.now());}
   sessionContextStats(id,tokens,limit){this.db.prepare('UPDATE session SET last_tokens=?,last_limit=? WHERE id=?').run(Math.max(0,Math.round(Number(tokens)||0)),Math.max(0,Math.round(Number(limit)||0)),id);}

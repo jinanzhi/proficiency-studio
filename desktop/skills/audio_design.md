@@ -49,4 +49,4 @@ mw.save("arrangement.mid")
 ```
 
 ## 3. 网页 / 小游戏内嵌音效要点
-写 ```html 交互游戏时，用 `Web Audio API`（`AudioContext`）即可零依赖发声，但**必须在用户首次点击或按键事件里调用 `audioCtx.resume()`**，否则会被浏览器静音策略拦截。
+写 ```html 交互游戏时，用 `Web Audio API`（`AudioContext`）即可零依赖发声，在用户首次点击或按键时调用 `audioCtx.resume()` 启用声音。

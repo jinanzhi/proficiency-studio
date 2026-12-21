@@ -1443,6 +1443,8 @@ select option, select optgroup {
 .composer-chip:active:not(:disabled) {
   transform: scale(0.96);
 }
+body:not(.is-maximized) #winMax .restore-window,
+body.is-maximized #winMax svg:not(.restore-window) { display:none }
 body.is-maximized #main {
   margin: 0;
   border-radius: 0;
@@ -1599,3 +1601,15 @@ body.is-maximized #main {
   background: color-mix(in srgb, var(--danger, #c94a4a) 10%, transparent);
   color: var(--danger, #c94a4a);
 }
+
+.turn-controls:not([hidden]) {display:flex;gap:6px;align-items:center;overflow-x:auto;padding:4px 2px 8px;max-width:100%}
+.turn-controls button {flex:none;max-width:18em;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;border:1px solid color-mix(in srgb,currentColor 18%,transparent);border-radius:16px;background:transparent;color:inherit;font:inherit;font-size:.85em;padding:4px 11px;cursor:pointer}
+.turn-controls button:hover:not(:disabled){background:color-mix(in srgb,currentColor 7%,transparent)}
+.turn-controls button:disabled{opacity:.5;cursor:default}
+
+.web-images:not(:empty){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));max-width:630px;gap:10px;margin:12px 0}
+.web-images button{position:relative;display:block;overflow:hidden;border-radius:16px;padding:0;border:1px solid #8883;background:#8881;cursor:pointer}
+.web-images button:only-child{grid-column:span 2;max-width:320px}
+.web-images img{display:block;width:100%;aspect-ratio:4/3;object-fit:contain;transition:transform .2s}
+.web-images button:hover img{transform:scale(1.035)}
+.web-images span{position:absolute;bottom:7px;left:8px;max-width:90%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;color:white;background:#151515a8;padding:3px 8px;border-radius:10px}

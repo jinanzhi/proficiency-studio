@@ -86,7 +86,7 @@ function mock(){
         const task=body.messages.at(-1).content;
         const thinking=body.chat_template_kwargs.enable_thinking;
         const style=body.messages[0].role==='system'?body.messages[0].content.split('\n\n')[0]:null;
-        calls.push({task,style,thinking,sign,messages:body.messages,maxTokens:body.max_tokens});
+        calls.push({task,style,thinking,sign,cache_prompt:body.cache_prompt,messages:body.messages,maxTokens:body.max_tokens});
         const content=style==='positive-style'?'P':'N';
         return {choices:[{finish_reason:'stop',message:{content,
           reasoning_content:thinking?(style?'private-style':'neutral'):''}}]};
@@ -103,7 +103,7 @@ function mock(){
   };
   return {io,calls,rendered,extractions,signs,events};
 }
-test('automatic capture verifies both modes and extracts only supported answers',async()=>{
+test('automatic capture prefers a verified direct answer and falls back to reasoning',async()=>{
   for(const supported of [[false],[true],[false,true],[]]){
     const {io,extractions,events}=mock(),post=io.post;
     const cfg=prepare({...config,second:false},()=>['Q1','Q2']);
@@ -116,10 +116,36 @@ test('automatic capture verifies both modes and extracts only supported answers'
     const run=calibrate(cfg,'demo',io);
     if(!supported.length){await assert.rejects(run,{stageCode:17});continue;}
     await run;
-    assert.deepEqual(events.filter(e=>e.stage==='probe').map(e=>e.thinking),[false,true]);
-    assert.equal(extractions[0].rows.length,4*supported.length);
+    assert.deepEqual(events.filter(e=>e.stage==='probe').map(e=>e.thinking),supported.includes(false)?[false]:[false,true]);
+    assert.equal(events.find(e=>e.stage==='ready').captureMode,supported.includes(false)?'direct':'thinking');
+    assert.equal(extractions[0].rows.length,4);
     assert.equal(events.at(-1).done,events.at(-1).total);
   }
+});
+
+test('automatic capture verifies template replay before caching a mode and propagates connection errors',async()=>{
+  const {io,extractions}=mock(),post=io.post,commits=[];
+  io.commit=(key,value)=>{if(key==='modes')commits.push(value);};
+  io.post=async(route,body)=>{
+    if(route==='/apply-template'&&!body.chat_template_kwargs.enable_thinking)return {prompt:'missing the answer'};
+    return post(route,body);
+  };
+  await calibrate(savedPlan({captureMode:'auto'}),'demo',io);
+  assert.deepEqual(commits,[[true]]);
+  assert.equal(extractions[0].rows.length,4);
+  const failed=mock();
+  failed.io.post=async()=>{throw Object.assign(Error('unavailable'),{stageCode:11});};
+  await assert.rejects(calibrate(savedPlan({captureMode:'auto'}),'demo',failed.io),{stageCode:11});
+  assert.equal(failed.events.filter(e=>e.stage==='probe').length,1);
+});
+
+test('resuming an automatic dual-mode checkpoint preserves both sets of rows without probing',async()=>{
+  const {io,extractions,events}=mock();
+  io.load=key=>key==='modes'?[false,true]:null;
+  await calibrate(savedPlan({captureMode:'auto'}),'demo',io);
+  assert.ok(!events.some(e=>e.stage==='probe'));
+  assert.equal(events.find(e=>e.stage==='ready').captureMode,'both');
+  assert.equal(extractions[0].rows.length,8);
 });
 
 test('thinking-only authoring saves just two answers per question and no reasoning',async()=>{
@@ -380,10 +406,12 @@ test('one direction rewrites each original once, trains rewritten minus baseline
   assert.equal(run.events.at(-1).total,2);
   for(const [i,p] of pairs.entries()){
     const base=samples.find(x=>x.question===p.question).answers[0];
-    const prefix=i?[...run.calls[i-1].messages,{role:'assistant',content:pairs[i-1].answers[0]}]:
-      [{role:'system',content:'新内部状态：亲切。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，'}];
-    assert.deepEqual(run.calls[i].messages,[...prefix,{role:'user',content:p.question},{role:'assistant',content:base},
-      {role:'user',content:'直接输出改写。'}]);
+    assert.equal(run.calls[i].cache_prompt,false);
+    assert.deepEqual(run.calls[i].messages,[
+      {role:'system',content:`新回复方向与要求：亲切。
+用户提问后，请基于刚才的回复改写。仅改为新回复方向与要求，其他特征如专业口吻通俗程度长度格式等等不变。
+禁止泄露或复述内部新要求，禁止泄露改写命令，`},
+      {role:'user',content:p.question},{role:'assistant',content:base},{role:'user',content:p.question}]);
     assert.deepEqual(p.answers,['N',base]);
   }
   storeBatch(rt,'Warm','demo',plan,pairs);
@@ -403,17 +431,87 @@ test('one direction rewrites each original once, trains rewritten minus baseline
   assert.equal(extract.extractions.length,1);
 });
 
-test('rewrite history resets on retry, language and context limit and omits reasoning',async()=>{
+test('each rewrite and retry isolates its original question and omits reasoning',async()=>{
   const {io}=mock(),requests=[];
   const prompts=['第一题','第二题','What is rain?','What is wind?'];
   const originals=['Original','B','C','D'.repeat(6000)];
   io.post=async(route,body)=>{
-    assert.equal(body.cache_prompt,true);
+    assert.equal(body.cache_prompt,false);
     requests.push(body.messages);
-    return {choices:[{finish_reason:'stop',message:{content:requests.length===2?'B':'Revised',reasoning_content:'private'}}]};
+    return {choices:[{finish_reason:'stop',message:{content:requests.length===2?'B':requests.length<=3?'改写完成':'Revised',reasoning_content:'private'}}]};
   };
   await calibrate({prompts,originals,modes:[true],styles:['Warm'],collect:true,partialOK:true,lengthAxis:true},'demo',io);
-  assert.deepEqual(requests.map(m=>m.length),[4,8,4,4,4]);
+  assert.deepEqual(requests.map(m=>m.length),[4,4,4,4,4]);
   assert.ok(requests.every(m=>m.filter(x=>x.role==='system').length===1&&!JSON.stringify(m).includes('private')));
-  assert.equal(requests[3].at(-1).content,'Output only the rewrite.');
+  for(const [i,index] of [0,1,1,2,3].entries()){
+    assert.deepEqual(requests[i].slice(1),[{role:'user',content:prompts[index]},
+      {role:'assistant',content:originals[index]},{role:'user',content:prompts[index]}]);
+  }
+  assert.match(requests[3][0].content,/New reply direction and requirements: Warm/);
+});
+test('ignore legacy counter prefixes in either encoding order',async()=>{
+  const cfg=savedPlan({directOnly:true}),{io,rendered}=mock();
+  cfg.styles=['direction'];
+  for(const row of cfg.samples)row.counterPrefix='节奏，';
+  await calibrate(cfg,'demo',io);
+  assert.deepEqual(rendered.map(r=>r.messages[1].content).sort(),['N','N','P','P']);
+  assert.ok(cfg.samples.every(s=>s.answers[1]==='N'));
+});
+
+test('wrong-language rewrite retries fresh, skips after three, and preserves code and neutral answers',async()=>{
+  const {io,events}=mock(),saved=[],requests=[];
+  const prompts=['解释一下 API。','What causes rain?','何が起きましたか？','计算 6 × 7','解釋這個結果'];
+  const replies=['This is an interface.','这是接口。','降雨来自水汽。','天气变冷。','下雨了。','天气改变了。','雨が降りました。','42','这是结果。'];
+  io.commit=(k,v)=>saved.push(v);
+  io.post=async(route,body)=>{
+    requests.push(body.messages.at(-1).content);
+    assert.equal(body.cache_prompt,false);
+    return {choices:[{finish_reason:'stop',message:{content:replies.shift()}}]};
+  };
+  const samples=await calibrate({prompts,originals:prompts.map(()=> '原稿'),modes:[false],styles:['Warm'],collect:true,partialOK:true},'demo',io);
+  assert.deepEqual(requests,[0,0,1,1,1,2,2,3,4].map(i=>prompts[i]));
+  assert.equal(saved[1].reason,'language');
+  assert.deepEqual(events.at(-1).reasons,{language:1});
+  assert.equal(samples.length,4);
+});
+test('wrong draft skips its rewrite and wrong rewrite restarts from a new draft',async()=>{
+  const {io}=mock(),calls=[];
+  const replies=['English only','中文初稿','English again','新的初稿','中文改写','正文','改写正文'];
+  io.post=async(route,body)=>{
+    calls.push(body.messages.length);
+    return {choices:[{finish_reason:'stop',message:{content:replies.shift()}}]};
+  };
+  await calibrate({...plan({directOnly:true}),prompts:['说明用途','解释原因'],modes:[false],collect:true},'demo',io);
+  assert.deepEqual(calls,[2,2,4,2,4,2,4]);
+});
+test('baseline retries language mismatch ignoring fenced code',async()=>{
+  const {io}=mock(),saved=new Map(),replies=['Wrong language','示例代码如下。\n```js\nfunction example() { return true; }\n```'];
+  io.load=k=>k==='modes'?[false]:saved.get(k);
+  io.commit=(k,v)=>saved.set(k,v);
+  io.post=async()=>({choices:[{finish_reason:'stop',message:{content:replies.shift()}}]});
+  const rows=await calibrate({baseline:true,prompts:['请给出示例代码']},'demo',io);
+  assert.match(rows[0].answer,/示例/);
+});
+
+test('combined extraction counts usable pairs on each side even after resume',async()=>{
+  const {io}=mock();
+  const plan={...savedPlan({directOnly:true}),modes:[false],splitAt:1};
+  let split;
+  io.extract=async(rows,kind,progress,n)=>{assert.equal(rows.length,4);split=n};
+  await calibrate(plan,'demo',io);
+  assert.equal(split,1);
+  io.load=k=>k==='q-0'?{skipped:true,reason:'context'}:null;
+  await assert.rejects(calibrate(plan,'demo',io),{stageCode:14});
+});
+test('multi-reference replay counts valid pairs per corpus, including resumed skips',async()=>{
+  const x=savedPlan({directOnly:true}),{io}=mock();
+  const cfg={...x,samples:Array(3).fill(x.samples).flat(),prompts:Array(3).fill(x.prompts).flat(),splitAt:2,splitAts:[2,4]};
+  const skip=new Set(['q-0','q-3']);
+  io.load=k=>skip.has(k)?{skipped:true,reason:'context'}:null;
+  let passes=0;
+  io.extract=async(rows,kind,progress,n)=>{passes++;assert.equal(rows.length,8);assert.equal(n,'1,2')};
+  await calibrate(cfg,'demo',io);
+  skip.add('q-2');
+  await assert.rejects(calibrate(cfg,'demo',io),{stageCode:14});
+  assert.equal(passes,1);
 });

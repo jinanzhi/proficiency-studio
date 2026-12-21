@@ -37,8 +37,10 @@ def find_blender() -> str | None:
     candidates: list[str] = []
     if os.name == "nt":
         roots = [
-            os.environ.get("ProgramFiles", ""),
-            os.environ.get("ProgramFiles(x86)", ""),
+            os.environ.get("ProgramFiles", r"C:\Program Files"),
+            os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
+            r"D:\Program Files",
+            r"E:\Program Files",
             os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
         ]
         for root in roots:

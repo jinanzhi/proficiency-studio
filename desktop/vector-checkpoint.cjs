@@ -24,7 +24,7 @@ function location(rt,id){
 }
 function metadata(dir){
   const m=read(path.join(dir,'run.json'));
-  if(m.version!==1||!Array.isArray(m.plan?.prompts)||!m.plan.prompts.length||m.plan.prompts.length>512)fail('Invalid checkpoint');
+  if(m.version!==1||!Array.isArray(m.plan?.prompts)||!m.plan.prompts.length||m.plan.prompts.length>512+(m.plan.guardStart!=null?require('./vector-guards.cjs').flat().length:0))fail('Invalid checkpoint');
   return m;
 }
 function signature(rt,model){
@@ -58,12 +58,12 @@ function pending(rt){
       const dir=location(rt,id),{name,model,plan}=metadata(dir);
       const files=fs.readdirSync(dir);
       const done=files.filter(f=>/^q-\d+\.json$/.test(f)).length;
-      jobs.push({id,name,model,...(plan.baseline?{baseline:true}:{}),collect:!!plan.collect,append:!!plan.append,done,total:plan.prompts.length});
+      jobs.push({id,name,model,...(plan.splitAt?{combined:true}:{}),...(plan.baseline?{baseline:true}:{}),...(plan.selectFrom?{selecting:true}:{}),collect:!!plan.collect,append:!!plan.append,done,total:plan.prompts.length});
     }catch{/* Preserve unreadable user data. */}
   }
   return jobs;
 }
-const owned=/^(?:run\.json|modes\.json|(?:q|s[01])-\d+\.json|initial\.gguf|initial\.json)(?:\.part)?$/;
+const owned=/^(?:run\.json|guards\.json|modes\.json|(?:q|s[01])-\d+\.json|initial\.gguf|initial\.json)(?:\.part)?$/;
 function discard(rt,id){
   const dir=location(rt,id);
   metadata(dir);
@@ -88,7 +88,7 @@ function cleanup(rt){
       try{
         if(!/^\.job-[A-Za-z0-9]{6}$/.test(e.name)){scan(child);continue;}
         const entries=fs.readdirSync(child,{withFileTypes:true});
-        if(entries.some(x=>!x.isFile()||!/^(initial|result|final)\.gguf$/.test(x.name)))continue;
+        if(entries.some(x=>!x.isFile()||!/^(?:(initial|result|final)\.gguf|probes\.txt|reference\.bin)$/.test(x.name)))continue;
         for(const x of entries)fs.unlinkSync(path.join(child,x.name));
         fs.rmdirSync(child);
       }catch{/* Locked files are retried next launch. */}

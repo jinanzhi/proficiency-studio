@@ -2,7 +2,7 @@ const {test}=require('node:test'),assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {PassThrough}=require('node:stream'),{EventEmitter}=require('node:events');
 const w=require('./vector-workshop.cjs'),{Runtime}=require('./runtime.cjs');
-function fixture(t,extra=[]){
+function fixture(t,extra=[],layerCount=1){
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'vector-test-'));
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   fs.mkdirSync(path.join(root,'models'));
@@ -12,7 +12,7 @@ function fixture(t,extra=[]){
   paths.forEach(p=>fs.writeFileSync(p,'fixture'));
   const main={meta:{'general.architecture':'demo','demo.embedding_length':4,'demo.block_count':4}};
   const vector={meta:{'general.architecture':'controlvector','controlvector.model_hint':'demo'},
-    directions:[{key:'direction.1',dims:[4],offset:0,type:0}],dataStart:0};
+    directions:Array.from({length:layerCount},(_,i)=>({key:'direction.'+(i+1),dims:[4],offset:i*16,type:0})),dataStart:0};
   // Isolate the metadata reader without producing model or control-vector files.
   const arc=require('./arc-profile.cjs');
   const original=arc.inspect;
@@ -23,7 +23,7 @@ function fixture(t,extra=[]){
   arc.inspect=original;
   t.after(()=>delete require.cache[id]);
   const source=path.join(root,'fixture.bin');
-  fs.writeFileSync(source,Buffer.alloc(16));
+  fs.writeFileSync(source,Buffer.from(new Float32Array([7,0,0,0]).buffer));
   rt.config.model=model;
   return {rt,lab,model,other,source,vector,root};
 }
@@ -309,7 +309,7 @@ test('projection stays first with signed styles on reload and rejects older engi
   assert.ok(migrated.buildServerArgs(p.source,'','',shared).includes('project-style'));
 });
 
-test('a borrowed base stays loaded for corpus work and is released before extraction',async t=>{
+test('borrowed base: retain with headroom, release under memory pressure, reuse isolated worker only for matching jobs',async t=>{
   const {rt,root,model}=fixture(t),source=path.join(root,'models',model);
   const reader=require('./arc-profile.cjs'),old=reader.inspect;
   const id=require.resolve('./vector-calibration.cjs'),cached=require.cache[id];
@@ -337,10 +337,58 @@ test('a borrowed base stays loaded for corpus work and is released before extrac
   await io.server(0,()=>io.post('/v1/chat/completions',{messages:[]}));
   assert.deepEqual(calls,['/health','/props','/v1/chat/completions']);
   assert.equal(rt.child,child);
+  rt.loadedBase.reusable=false;
+  rt.loadedBase.contextSize=8192;
+  await io.server(0,()=>io.post('/tokenize',{content:'ok'}),true);
+  assert.equal(calls.at(-1),'/tokenize');
+  rt.loadedBase.reusable=true;
   metaPath=source+'.other';
   await assert.rejects(io.server(0,()=>assert.fail()),{stageCode:12});
+  const free=t.mock.method(os,'freemem',()=>16*1024**3);
+  await assert.rejects(io.extract([],'final',()=>{}),/test extractor/);
+  assert.equal(rt.child,child);
+  assert.equal(forge.state.mount,'keep');
+  free.mock.mockImplementation(()=>1024);
   await assert.rejects(io.extract([],'final',()=>{}),/test extractor/);
   assert.deepEqual(calls.slice(-2),['stop','extract']);
+  metaPath=source;
+  rt.launchArgs=async(_,args)=>args;
+  rt.hasLazyEmbeddingTable=()=>false;
+  let launches=0,kills=0;
+  forge.launch=()=>{
+    launches++;
+    const proc=new EventEmitter();
+    proc.kill=()=>{kills++;proc.emit('close',0);};
+    return proc;
+  };
+  global.fetch=async (url,opts)=>{
+    if(!url.endsWith('/health'))assert.ok(opts.headers.Authorization);
+    return {ok:true,json:async()=>({model_path:source,chat_template:'test'})};
+  };
+  for(let i=0;i<2;i++){
+    const next=runner(forge,{source,model},root,new AbortController().signal);
+    await next.server(0,()=>next.post('/tokenize',{}));
+    assert.equal(launches,1);
+    assert.equal(kills,0);
+  }
+  rt.config.gpuLayers=11;
+  await runner(forge,{source,model},root,new AbortController().signal).server(0,async()=>{});
+  assert.equal(launches,2);
+  assert.equal(kills,1);
+  await Runtime.prototype.stop.call(rt);
+  assert.equal(kills,2);
+  assert.equal(rt.workshopWorker,null);
+  let attempts=0,callbacks=0;
+  forge.launch=(_,args)=>{
+    const proc=new EventEmitter();
+    if(++attempts===1)queueMicrotask(()=>proc.emit('close',3));
+    else assert.equal(args[args.indexOf('-ngl')+1],'0');
+    proc.kill=()=>proc.emit('close',0);
+    return proc;
+  };
+  await runner(forge,{source,model},root,new AbortController().signal).server(0,async()=>{callbacks++;});
+  assert.equal(attempts,2);assert.equal(callbacks,1);
+  await rt.releaseWorkshop();
 });
 
 test('isolated calibration releases an adapted model and never stops a replacement process',async t=>{
@@ -384,21 +432,25 @@ test('remount waits for the selected model and leaves other or external processe
 test('vector tab starts on sliders and remembers all four pages independently of drafts',()=>{
   const src=fs.readFileSync(path.join(__dirname,'workspace-vectors.js'),'utf8');
   const store=new Map([['proficiency.vectorDraft.v1',JSON.stringify({pane:'train',values:{}})]]);
-  function open(){
+  assert.doesNotMatch(src,/vfModes|captureMode\s*:/);
+  function open(owned=false){
     const keys=['mix','create','train','more'];
     const pages=keys.map(pane=>({dataset:{pane}}));
     const children=keys.map(tab=>({dataset:{tab},setAttribute(k,v){this[k]=v;}}));
     const env={localStorage:{getItem:k=>store.get(k),setItem:(k,v)=>store.set(k,v)},
-      live:()=>true,unload:{},$:q=>q==='.vector-lab'?{querySelectorAll:()=>pages}:q==='.vf-tabs'?{children}:null};
+      status:{owned},live:()=>true,unload:{},$:q=>q==='.vector-lab'?{querySelectorAll:()=>pages}:q==='.vf-tabs'?{children}:
+        /data-pane="(create|train)"/.test(q)?{firstElementChild:{after(){}}}:null};
     require('node:vm').runInNewContext(src.slice(0,src.indexOf('async function renderVectors'))+
       src.slice(src.indexOf('  let pane='),src.indexOf('  function libraryState')),env);
-    return {children,current:()=>pages.filter(x=>!x.hidden).map(x=>x.dataset.pane)};
+    return {children,unload:env.unload,current:()=>pages.filter(x=>!x.hidden).map(x=>x.dataset.pane)};
   }
   assert.deepEqual(open().current(),['mix']);
   for(const [i,key] of ['create','train','more','mix'].entries()){
     const ui=open();
     ui.children[(i+1)%4].onclick();
     assert.deepEqual(open().current(),[key]);
+    assert.equal(open().unload.hidden,true);
+    assert.equal(open(true).unload.hidden,!['create','train'].includes(key));
   }
   store.set('proficiency.vectorPane.v1','missing');
   assert.deepEqual(open().current(),['mix']);
@@ -592,7 +644,7 @@ test('baseline generation uses bare questions, resumes once and never overwrites
         if(pause&&calls.length===1){pause=false;forge.cancel();signal.throwIfAborted();}
         calls.push(msg.content);
       }
-      return {choices:[{finish_reason:'stop',message:{content:'Answer '+calls.length}}]};
+      return {choices:[{finish_reason:'stop',message:{content:msg.content+' '+calls.length}}]};
     }
   });
   const first=new lab.Forge(rt),req={model,baseline:true};
@@ -613,4 +665,204 @@ test('baseline generation uses bare questions, resumes once and never overwrites
   const originalFile=fs.readFileSync(file);
   assert.throws(()=>next.auto(req),/answers.json/);
   assert.deepEqual(fs.readFileSync(file),originalFile);
+});
+
+test('subtract a non-unit nuisance direction without changing the existing style',t=>{
+  const {rt,model,source,lab,root}=fixture(t),p=lab.profile(rt,model);
+  const axis=path.join(root,'axis.bin');
+  fs.writeFileSync(source,Buffer.from(new Float32Array([1,3,2,0]).buffer));
+  fs.writeFileSync(axis,Buffer.from(new Float32Array([2,2,0,0]).buffer));
+  const out=lab.rejectStyle(p,source,axis);
+  assert.deepEqual([...new Float32Array(out.buffer,out.byteOffset,4)],[-1,1,2,0].map(x=>Math.fround(x*Math.sqrt(14/6))));
+  assert.equal(fs.readFileSync(source).readFloatLE(),1);
+  assert.throws(()=>lab.rejectStyle(p,source,source));
+});
+test('corpus names accept punctuation and retain safe file boundaries',t=>{
+  const {rt,lab,model}=fixture(t),forge=new lab.Forge(rt);
+  const samples=['Q1','Q2'].map((question,first)=>({question,first,answers:['A','B']}));
+  const save=name=>lab.storeBatch(rt,name,model,{styles:['warm','cold']},samples);
+  for(const batch of ['修辞+列表','【修辞】  (列表) & #1.2 ✨','语'.repeat(80)]){
+    save(batch);
+    assert.ok(forge.batches().includes(batch));
+    assert.ok(fs.existsSync(forge.batchFile(batch)));
+    assert.equal(lab.corpusPlan(rt,{batch}).samples.length,2);
+  }
+  for(const bad of ['../x','..\\x','aux.txt','COM1','CON .abc','x:y','a?','x.','..',' ','x'.repeat(97)])assert.throws(()=>save(bad));
+});
+test('joint projection restores norm and ignores order and duplicate axes',t=>{
+  const {rt,model,source,lab,root}=fixture(t),p=lab.profile(rt,model);
+  const write=(name,data)=>{const file=path.join(root,name);fs.writeFileSync(file,Buffer.from(new Float32Array(data).buffer));return file};
+  const a=write('a',[1,1,0,0]),b=write('b',[0,1,1,0]);
+  fs.writeFileSync(source,Buffer.from(new Float32Array([2,3,5,1]).buffer));
+  const out=refs=>{const buf=lab.rejectStyle(p,source,refs);return Array.from(new Float32Array(buf.buffer,buf.byteOffset,4))};
+  const v=out([a,b]);
+  assert.ok(Math.abs(v[0]+v[1])+Math.abs(v[1]+v[2])<1e-5);
+  assert.ok(Math.abs(Math.hypot(...v)-Math.sqrt(39))<1e-5);
+  assert.deepEqual(v,out([b,a,a]));
+});
+test('skill protection adds independent groups once, keeps user axes and invalidates on model changes',t=>{
+  const {rt,lab,model,root}=fixture(t),p=lab.profile(rt,model);
+  const groups=require('./vector-guards.cjs');
+  const plan=()=>({prompts:['main','ref'],samples:[{},{}],splitAt:1,splitAts:[1]});
+  const cold=plan();lab.addGuards(rt,p,cold);
+  assert.deepEqual(cold.splitAts,[1,2,6,10,14,18,22,26]);
+  assert.equal(cold.guardStart,1);assert.equal(cold.samples.length,30);
+  assert.throws(()=>lab.addGuards(rt,p,{...plan(),collect:true}));
+  const files=groups.map((_,i)=>{
+    const file=path.join(root,i+'.bin');
+    fs.writeFileSync(file,Buffer.from(new Float32Array([1,0,0,0]).buffer));
+    return file;
+  });
+  lab.cacheGuards(rt,p,files);
+  const warm=plan();lab.addGuards(rt,p,warm);
+  assert.equal(warm.samples.length,2);assert.ok(warm.protectSkills);
+  fs.appendFileSync(p.source,'changed');
+  const changed=plan();lab.addGuards(rt,p,changed);
+  assert.equal(changed.guardStart,1);
+});
+
+test('skill weighting preserves energy and active layers across depths',()=>{
+  for(const n of [12,29,40,64]){
+    const info={dataStart:0,directions:Array.from({length:n},(_,i)=>({key:'direction.'+(i+1),offset:i*8})).reverse()};
+    const a=new Float32Array(n*2).fill(1),b=Buffer.from(a.buffer);
+    w.balanceLayers(b,info,2);
+    assert.ok(a.every(x=>x>0));
+    assert.ok(a[0]<a[n]&&a.at(-1)<a[n]);
+    assert.ok(Math.abs(a.reduce((s,x)=>s+x*x,0)-2*n)<1e-4);
+  }
+});
+
+test('style gain targets norm seven across layers without changing the file',t=>{
+  const {rt,lab,model,source,vector}=fixture(t),p=lab.profile(rt,model);
+  vector.directions.push({...vector.directions[0],key:'direction.2',offset:16});
+  const bytes=Buffer.from(new Float32Array([3,0,0,0,0,4,0,0]).buffer);
+  fs.writeFileSync(source,bytes);
+  lab.publish(p,'Tone',source);
+  for(const scale of [1,-2,1.8,0.01,-0.01]){
+    lab.save(rt,{model,rows:[{name:'Tone',enabled:true,scale}]});
+    const [,file,factor]=lab.mixArgs(rt,model);
+    assert.ok(Math.abs(5*Number(factor)-7*scale)<1e-10);
+    assert.deepEqual(fs.readFileSync(file),bytes);
+  }
+});
+
+test('tool guard samples contrast broken calls, loops and repeated guide lookup',()=>{
+  const [end,loop,handoff]=require('./vector-guards.cjs').slice(-3);
+  for(const {answers:[ok,bad]} of end){
+    assert.ok(JSON.parse(ok).arguments);
+    assert.throws(()=>JSON.parse(bad));
+  }
+  for(const {answers:[ok,bad]} of loop){
+    const value=s=>Object.values(JSON.parse(s).arguments)[0];
+    assert.equal(value(bad).split(value(ok)).length,4);
+  }
+  for(const {answers:[ok,bad]} of handoff){
+    assert.notEqual(JSON.parse(ok).name,'get_tool_guide');
+    assert.equal(JSON.parse(bad).name,'get_tool_guide');
+  }
+});
+test('soft skill guards preserve hard style exclusions and global energy',t=>{
+  const {rt,model,source,lab,root}=fixture(t),p=lab.profile(rt,model);
+  const put=(file,v)=>{fs.writeFileSync(file,Buffer.from(new Float32Array(v).buffer));return file};
+  put(source,[1,.1,1,0]);
+  const hard=put(path.join(root,'hard'),[1,0,0,0]);
+  const guard=put(path.join(root,'guard'),[1,1,0,0]);
+  const out=lab.protectedStyle(p,source,[hard,...require('./vector-guards.cjs').map(()=>guard)]);
+  const v=new Float32Array(out.buffer,out.byteOffset,4);
+  assert.ok(Math.abs(v[0])<1e-6&&v[1]>0&&v[1]<.1);
+  assert.ok(Math.abs(Math.hypot(...v)-Math.sqrt(2.01))<1e-5);
+});
+test('orthogonal protection keeps closure calibration private and preserves user exclusions',t=>{
+  const {rt,lab,model,root,source}=fixture(t),p=lab.profile(rt,model);
+  const dir=path.join(root,'data','vector-guards');
+  fs.mkdirSync(dir,{recursive:true});
+  fs.writeFileSync(path.join(dir,'closure.json'),JSON.stringify(require('./vector-guards.cjs').slice(-3)));
+  const plan=()=>({guardVersion:4,prompts:['main'],samples:[{}]});
+  const cold=plan();lab.addGuards(rt,p,cold);
+  assert.equal(cold.samples.length,41);
+  assert.equal(cold.splitAts.length,10);
+  const put=(name,data)=>{const file=path.join(root,name);fs.writeFileSync(file,Buffer.from(new Float32Array(data).buffer));return file};
+  const user=put('user',[1,0,0,0]),base=put('base',[1,2,3,4]);
+  const refs=Array.from({length:10},(_,i)=>put('g'+i,i<7?[0,1,0,0]:[0,0,1,0]));
+  lab.cacheGuards(rt,p,refs,4);
+  const warm=plan();lab.addGuards(rt,p,warm);assert.equal(warm.samples.length,1);
+  const out=lab.protectedStyle(p,base,[user,...lab.guardFiles(rt,p,4)],4);
+  const v=new Float32Array(out.buffer,out.byteOffset,4);
+  assert.ok(Math.hypot(...v.slice(0,3))<1e-6&&Math.abs(v[3]-Math.sqrt(30))<1e-5);
+  assert.equal(lab.list(rt,model).rows.length,0);
+});
+
+test('save and load can cold start after extraction and release the cached tokenizer',async t=>{
+  const {rt,model,other}=fixture(t),events=[];
+  rt.workshopWorker={close:async()=>{events.push('release');rt.workshopWorker=null}};
+  rt.startOnce=async()=>{await rt.releaseWorkshop();events.push('load')};
+  rt.ensureReady=async()=>events.push('ready');
+  await assert.rejects(rt.remountVectors(other,true),/changed/);
+  await rt.remountVectors(model,true);
+  assert.deepEqual(events,['release','load','ready']);
+});
+test('bounded protection limits angular drift but keeps manual axes fully removed',t=>{
+  const {rt,model,lab,root}=fixture(t),p=lab.profile(rt,model);
+  const put=(name,data)=>{const file=path.join(root,name);fs.writeFileSync(file,Buffer.from(new Float32Array(data).buffer));return file};
+  const base=put('base',[1,1,1,0]),manual=put('manual',[1,0,0,0]);
+  const guard=put('guard',[1,1,0,0]);
+  const out=lab.protectedStyle(p,base,[manual,...Array(10).fill(guard)],5);
+  const v=new Float32Array(out.buffer,out.byteOffset,4);
+  assert.ok(Math.abs(v[0])<1e-6&&v[1]>0&&v[2]>v[1]);
+  assert.ok(Math.abs(Math.hypot(...v)-Math.sqrt(3))<1e-5);
+  assert.ok(Math.abs(Math.atan2(v[2],v[1])-Math.PI/4-.12)<1e-5);
+});
+test('norm eight protection preserves manual exclusions, angular bound and total energy',t=>{
+  const {rt,model,lab,root}=fixture(t),p=lab.profile(rt,model);
+  const put=(name,data)=>{const file=path.join(root,name);fs.writeFileSync(file,Buffer.from(new Float32Array(data).buffer));return file};
+  const base=put('base',[1,1,1,0]),manual=put('manual',[1,0,0,0]);
+  const guard=put('guard',[1,1,0,0]);
+  const out=lab.protectedStyle(p,base,[manual,...Array(10).fill(guard)],6);
+  const v=new Float32Array(out.buffer,out.byteOffset,4);
+  assert.ok(Math.abs(v[0])<1e-6&&v[1]>0&&v[2]>v[1]);
+  assert.ok(Math.abs(Math.hypot(...v)-Math.sqrt(3))<1e-5);
+  assert.ok(Math.abs(Math.atan2(v[2],v[1])-Math.PI/4-.32)<1e-5);
+});
+
+test('v7 preserves manual projection and total energy while shifting relative gains deeper',t=>{
+  const {rt,model,lab,root}=fixture(t,[],3),p=lab.profile(rt,model);
+  const put=(name,row)=>{
+    const file=path.join(root,name);
+    fs.writeFileSync(file,Buffer.from(new Float32Array([...row,...row,...row]).buffer));
+    return file;
+  };
+  const base=put('base',[1,1,1,0]),manual=put('manual',[1,0,0,0]),guard=put('guard',[1,1,0,0]);
+  const read=version=>{
+    const b=lab.protectedStyle(p,base,[manual,...Array(10).fill(guard)],version);
+    return new Float32Array(b.buffer,b.byteOffset,12);
+  };
+  const old=read(6),current=read(7);
+  assert.ok(Math.abs(Math.hypot(...current)-3)<1e-5);
+  let last=0;
+  for(let i=0;i<12;i+=4){
+    assert.ok(Math.abs(current[i])<1e-6);
+    const ratio=current[i+1]/old[i+1];
+    assert.ok(ratio>last);
+    assert.ok(Math.abs(current[i+2]/old[i+2]-ratio)<1e-5);
+    last=ratio;
+  }
+  const sim=current.reduce((s,x,i)=>s+x*old[i],0)/(Math.hypot(...current)*Math.hypot(...old));
+  assert.ok(sim>=.94-1e-6);
+  assert.deepEqual(read(6),old);
+});
+test('verified Qwen4 35B variants reuse QUASAR library while mismatched shapes stay separate',()=>{
+ const meta={'general.architecture':'qwen4exp','qwen4exp.embedding_length':2048,'qwen4exp.block_count':41,'qwen4exp.nextn_predict_layers':1};
+ for(const v of ['Unbound-RCO','Uncensored-HauhauCS-Balanced']){
+   const f='Qwen4-35B-A3B-'+v+'-IQ3_M-00001-of-00002.gguf';
+   assert.deepEqual(w.libraryParts(f,meta),['Qwen4-35B-A3B','QUASAR']);
+   for(const patch of [{'qwen4exp.embedding_length':4096},{'qwen4exp.block_count':42}])assert.equal(w.libraryParts(f,{...meta,...patch})[1],v);
+ }
+});
+test('new Qwen4 tunes resolve by architecture, including renamed and split GGUFs',()=>{
+ const m={'general.architecture':'qwen4exp','qwen4exp.embedding_length':2048,'qwen4exp.block_count':41,'qwen4exp.nextn_predict_layers':1,'qwen4exp.expert_count':256,'qwen4exp.expert_used_count':8};
+ const match=(n,extra={})=>w.libraryParts(n+'.gguf',{...m,...extra}).join('/');
+ const shared='Qwen4-35B-A3B/QUASAR';
+ for(const n of ['NewAuthor-Qwen4-35B-A3B-Tune-v7-XQ_4-00001-of-00003','Qwen4-35B-NewTune','Renamed-Model','Qwen-4_35B_A3B_AnyEdition'])assert.equal(match(n),shared);
+ for(const n of ['Qwen4-12B-NewTune','Qwen4-35B-A5B-Foo','Qwen3.6-35B-A3B-Foo'])assert.notEqual(match(n),shared);
+ for(const k of ['expert_count','expert_used_count','embedding_length','block_count'])assert.notEqual(match('Qwen4-35B-A3B-QUASAR', {['qwen4exp.'+k]:17}),shared);
 });

@@ -29,7 +29,7 @@ print(res)
 保存到当前目录 `.` 的 `.svg` 会自动在聊天窗口渲染预览。
 
 ## 2. Typst 出版级中文 PDF 报告 / 简历 / 讲义（`render_typst`）
-- 毫秒级离线编译，语法极简，Windows 下自动加载系统字体，**中文务必在开头设置字体**：
+- Windows 可用系统字体，中文在开头指定字体：
 ```python
 from creative_kit import render_typst
 typ = r'''

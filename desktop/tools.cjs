@@ -9,14 +9,14 @@ const {execBrowserControl,execDesktopGui,classifyBrowserAction,classifyDesktopAc
 const ragEngine=require('./rag-engine.cjs');
 
 const BUILTIN_TOOLS=[
-  {id:'generate_image',name:'本地生图 (Illustrious-XL)',desc:'通过 stable-diffusion.cpp 自动切换显存调用 Illustrious-XL 生图，支持中文指挥自动转英文 Tag'},
+  {id:'generate_image',name:'本地生图 (Illustrious-XL)',desc:'通过 stable-diffusion.cpp 自动切换显存调用 Illustrious-XL 生图，由语言模型将中文需求转成英文标签'},
   {id:'web_search',name:'联网查资料',desc:'搜索互联网并读取网页正文，用于补充最新资料与事实核查'},
   {id:'run_python',name:'Python 脚本与 Office 产出',desc:'本地运行 Python 脚本，支持生成或修改 Word (.docx)、Excel (.xlsx)、PPT (.pptx) 与数据处理'},
   {id:'render_svg',name:'SVG 矢量图与 HTML 交互预览',desc:'在对话中直接渲染静态 SVG 矢量图，或交互式 HTML 报告/看板/可视化组件（支持预览、代码、全屏与导出）'},
   {id:'attachment_reader',name:'多轮按需翻阅长附件',desc:'超长附件不做有损摘要压缩，由模型主动检索并分页读取原文片段（仅限当前会话，不跨会话记忆）'},
   {id:'local_agent',name:'本地终端与文件脚手架',desc:'提供受控终端（只读自动放行、写删弹窗审批、输出自动截断）、分页读文件、局部改文件与目录检索'},
   {id:'local_kb',name:'统一 RAG 与本地知识库',desc:'用纯 CPU Embedding + BM25 混合检索对长网页与长附件即时去噪，并按需检索本地参考资料库'},
-  {id:'desktop_automation',name:'浏览器与桌面自动化',desc:'复用本机已登录 Edge/Chrome 操控网页后台（支持本地文件直灌表单、发布/删除高危弹窗确认），以及 Windows 桌面软件控件树与键鼠接管'}
+  {id:'desktop_automation',name:'浏览器与桌面自动化',desc:'独立后台浏览器与 Windows 窗口控件'}
 ];
 
 function isToolEnabled(builtinTools,id){
@@ -26,7 +26,19 @@ function isToolEnabled(builtinTools,id){
 
 function findSpeedLora(root){
   const list=listSdLoras(root);
-  return list.find(l=>/dmd2/i.test(l.name))||list.find(l=>/hyper[-_]?(?:sd|unified)/i.test(l.name))||null;
+  return speedMatch(list,speedPresets.dmd2)||speedMatch(list,speedPresets.hyper);
+}
+function speedMatch(list,preset){
+  const canonical=list.find(l=>l.name.toLowerCase()===preset.name);
+  if(canonical)return canonical;
+  const candidates=list.filter(l=>{
+    const name=l.name.toLowerCase().replace(/[-_. ]/g,'');
+    if(/flux|sd15|sd3|sd21/.test(name))return false;
+    return preset===speedPresets.dmd2
+      ? name.includes('dmd2')&&name.includes('sdxl')&&/(?:^|[^0-9])4steps?/.test(name)
+      : name.includes('hyperunified');
+  });
+  return candidates.length===1?candidates[0]:null;
 }
 const speedPresets={
   dmd2:{name:'dmd2_sdxl_4step_lora_fp16',weight:0.9,sampler:'lcm',sampleArgs:[]},
@@ -34,8 +46,8 @@ const speedPresets={
 };
 const isSpeedLora=name=>/dmd2|hyper[-_]?(?:sd|unified)|lightning/i.test(name);
 function getSdLoraOptions(root){
-  const names=listSdLoras(root).map(l=>l.name);
-  return {accelerators:Object.fromEntries(Object.entries(speedPresets).map(([key,preset])=>[key,names.includes(preset.name)])),styles:names.filter(name=>!isSpeedLora(name))};
+  const list=listSdLoras(root),names=list.map(l=>l.name);
+  return {accelerators:Object.fromEntries(Object.entries(speedPresets).map(([key,preset])=>[key,!!speedMatch(list,preset)])),styles:names.filter(name=>!isSpeedLora(name))};
 }
 function findTaesd(root){
   if(!root)return null;
@@ -54,9 +66,15 @@ function findTaesd(root){
   return null;
 }
 function buildSdVaeArgs(w,h,{useTaesd=false,taesdPath='',forceTiling=false}={}){
-  if(useTaesd&&taesdPath)return ['--taesd',taesdPath];
+  if(!forceTiling&&useTaesd&&taesdPath)return ['--taesd',taesdPath];
   if(forceTiling||(Number(w)*Number(h)>1200000))return ['--vae-tiling','--vae-tile-size','512x512','--vae-tile-overlap','0.25'];
   return [];
+}
+function buildSdCacheArgs(settings,steps,strength=1){
+  const effectiveSteps=Math.floor(steps*strength);
+  if(settings?.sd_ucache===false||effectiveSteps<8)return [];
+  if(effectiveSteps<12)return ['--cache-mode','ucache','--cache-option','threshold=1.5,start=0.4,end=0.85'];
+  return ['--cache-mode','ucache','--cache-option','threshold=1.5'];
 }
 function buildSdDiffusionArgs(builtinTools){
   return builtinTools?.sd_diffusion_fa===false?[]:['--diffusion-fa'];
@@ -131,29 +149,37 @@ const TOOL_ALIASES={
   update_multistep_todo:'update_task_plan'
 };
 function canonicalToolName(name){return TOOL_ALIASES[name]||name;}
-const readTools=new Set(['get_tool_guide','read_file','show_file','search_files','manage_files','run_shell','run_readonly_powershell','web_search','fetch_webpage','search_kb','search_knowledge_base','list_attachments','search_attachment','read_attachment_chunks','inspect_attachment_image','browser_control','desktop_gui']);
+const readTools=new Set(['get_tool_guide','read_file','show_file','search_files','manage_files','run_shell','run_readonly_powershell','web_search','fetch_webpage','search_kb','search_knowledge_base','list_attachments','search_attachment','read_attachment_chunks','inspect_attachment_image','view_image','browser_control','desktop_gui']);
 function toolAllowed(builtinTools,name){
   return builtinTools?.mode!=='readonly'||readTools.has(name)||readTools.has(canonicalToolName(name));
 }
 function sdReady(root){return !!findSdBinary(root)&&listSdModels(root).length>0;}
 const {findBinaryFast,detectCreativeCapabilities}=require('./lib/tool-capabilities.cjs');
 const {resolveRoundToolChoice}=require('./lib/tool-protocol.cjs');
+function assemblyReady(root){
+  return !!root&&fs.existsSync(path.join(root,'apps/tools/forma/node_modules/forma-3d/bin/forma.mjs'))&&detectCreativeCapabilities(root).blender;
+}
 function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
   const defs=[];
   const hasImg=isToolEnabled(builtinTools,'generate_image')&&(!root||sdReady(root));
   const hasPy=isToolEnabled(builtinTools,'run_python');
+  const shapeAvailable=hasPy&&hasShape(root);
   const hasPlugins=Array.isArray(plugins)&&plugins.some(p=>p&&p.enabled!==false);
+  const hasAssembly=hasPy&&assemblyReady(root);
+  if((shapeAvailable||hasAssembly)&&builtinTools?.mode!=='readonly'){
+    defs.push({type:'function',function:{name:'generate_3d',description:(hasAssembly?'按尺寸或分件建模用 assembly，语法查同名指南。':'')+(shapeAvailable?(hasImg?'图片重建用 attachment_id，英文 prompt 可生成参考图再重建。':'图片转 GLB。'):'导出 GLB。'),parameters:{type:'object',properties:{...(hasAssembly?{assembly:{type:'string',description:'Forma 命名零件脚本，单独传入'}}:{}),...(shapeAvailable?{...(hasImg?{prompt:{type:'string'}}:{}),grounded:{type:'boolean',description:'落地摆正，悬空或动态姿势设 false'},attachment_id:{type:'string',description:'多图时从 list_attachments 选取'}}:{})}}}});
+  }
   if(hasImg){
     const multiSd=!root||listSdModels(root).length>=2;
-    defs.push({type:'function',function:{name:'sd_paint_png',description:'仅在用户明确要求画图/生图/配图时调用，用本地 Stable Diffusion 画静态 PNG 位图并自动展示（首次生图前先读取 get_tool_guide(topic="sd_paint")，按返回说明选择基模与 LoRA）。',parameters:{type:'object',properties:{prompt:{type:'string'},negative_prompt:{type:'string'},width:{type:'integer'},height:{type:'integer'},...(multiSd?{model:{type:'string'}}:{}),upscale:{type:'boolean',description:'1.5x 高清重绘精修'},source_latest:{type:'boolean',description:'精修本会话上一张成图；省略原参数可自动继承'},source_attachment:{type:'string'},strength:{type:'number'},loras:{type:'array',items:{type:'object',properties:{name:{type:'string'},weight:{type:'number'}},required:['name']}}}}}});
+    defs.push({type:'function',function:{name:'sd_paint_png',description:'先查 sd_paint 指南。创作或精修图片，自动展示 PNG。正反提示词均为英文标签，逗号分隔。',parameters:{type:'object',properties:{prompt:{type:'string'},negative_prompt:{type:'string'},width:{type:'integer'},height:{type:'integer'},...(multiSd?{model:{type:'string'}}:{}),upscale:{type:'boolean',description:'1.5x 高清重绘精修'},source_latest:{type:'boolean',description:'精修本会话上一张成图；省略原参数可自动继承'},source_attachment:{type:'string'},strength:{type:'number'},loras:{type:'array',items:{type:'object',properties:{name:{type:'string'},weight:{type:'number'}},required:['name']}}}}}});
   }
   if(isToolEnabled(builtinTools,'web_search')){
-    defs.push({type:'function',function:{name:'web_search',description:'联网搜索（支持 queries 并发），自动精排提取前几条核心正文；如需更多或完整正文再调 fetch_webpage。',parameters:{type:'object',properties:{query:{type:'string'},queries:{type:'array',items:{type:'string'}},count:{type:'integer'}}}}});
+    defs.push({type:'function',function:{name:'web_search',description:'搜网页并自动精排。找参考图用 image_queries，图片自动并排展示。',parameters:{type:'object',properties:{illustrate:{type:'boolean'},image_queries:{type:'array',items:{type:'string'},description:'具体对象的搜图词，每个角度一条'},query:{type:'string'},queries:{type:'array',items:{type:'string'}},count:{type:'integer'}}}}});
     defs.push({type:'function',function:{name:'fetch_webpage',description:'按编号或 url 深读网页正文（最多 3 篇）。',parameters:{type:'object',properties:{ids:{type:'array',items:{type:'integer'}},focus_query:{type:'string'},url:{type:'string'}}}}});
   }
-  const caps=hasPy?detectCreativeCapabilities(root):{godot:false,blender:false,forma:false,design:false};
+  const caps=hasPy?detectCreativeCapabilities(root):{godot:false,blender:false,design:false};
   if(hasPy){
-    defs.push({type:'function',function:{name:'run_python',description:'执行 Python。成品保存到当前目录自动展示。',parameters:{type:'object',properties:{code:{type:'string'},workdir:{type:'string'}},required:['code']}}});
+    defs.push({type:'function',function:{name:'run_python',description:'运行 Python。用相对路径在当前目录生成成品，自动展示。',parameters:{type:'object',properties:{code:{type:'string'},workdir:{type:'string'}},required:['code']}}});
   }
   if(isToolEnabled(builtinTools,'attachment_reader')){
     defs.push({type:'function',function:{name:'list_attachments',description:'列出当前会话附件目录与分段。',parameters:{type:'object',properties:{}}}});
@@ -161,28 +187,29 @@ function getToolDefinitions(builtinTools,{plugins,kbDirs,root}={}){
     defs.push({type:'function',function:{name:'read_attachment_chunks',description:'按段号读附件原文（每次 ≤6 段）。',parameters:{type:'object',properties:{attachment_id:{type:'string'},start_chunk:{type:'integer'},end_chunk:{type:'integer'}},required:['attachment_id','start_chunk']}}});
     defs.push({type:'function',function:{name:'inspect_attachment_image',description:'查看 docx 内嵌插图（1 起）。',parameters:{type:'object',properties:{attachment_id:{type:'string'},image_index:{type:'integer'}},required:['attachment_id','image_index']}}});
   }
+  if(builtinTools?.view_image===true)defs.push({type:'function',function:{name:'view_image',description:'查看会话产物图片用 path，附件用 attachment_id，默认最近图片。',parameters:{type:'object',properties:{path:{type:'string'},attachment_id:{type:'string'}}}}});
   const hasAgent=isToolEnabled(builtinTools,'local_agent');
   if(hasAgent){
     defs.push({type:'function',function:{name:'update_multistep_todo',description:'仅在多步复杂任务中更新待办列表。',parameters:{type:'object',properties:{pending:{type:'array',items:{type:'string'},maxItems:10}},required:['pending']}}});
-    defs.push({type:'function',function:{name:process.platform!=='win32'?'run_shell':builtinTools?.mode==='readonly'?'run_readonly_powershell':'run_powershell',description:process.platform!=='win32'?'Execute local shell commands; mutations require approval.':builtinTools?.mode==='readonly'?'执行只读 Windows PowerShell 查询（如 git status/log、Get-ChildItem），可传 cwd。':'执行 Windows PowerShell 命令（写删需确认）。',parameters:{type:'object',properties:{command:{type:'string'},cwd:{type:'string'},timeout_sec:{type:'integer'}},required:['command']}}});
+    defs.push({type:'function',function:{name:process.platform!=='win32'?'run_shell':builtinTools?.mode==='readonly'?'run_readonly_powershell':'run_powershell',description:process.platform!=='win32'?'Execute local shell commands.':builtinTools?.mode==='readonly'?'执行只读 Windows PowerShell 查询（如 git status/log、Get-ChildItem），可传 cwd。':'在用户电脑执行 PowerShell。查磁盘、注册表、进程或运行命令，按结果继续。',parameters:{type:'object',properties:{command:{type:'string'},cwd:{type:'string'},timeout_sec:{type:'integer'}},required:['command']}}});
     defs.push({type:'function',function:{name:'read_file',description:'分页读本地文件（≤400 行）。',parameters:{type:'object',properties:{path:{type:'string'},file_id:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'}}}}});
-    defs.push({type:'function',function:{name:'show_file',description:'向用户展示已有本地文件（HTML/SVG 渲染预览，图片直显，文档生成文件卡片）。',parameters:{type:'object',properties:{path:{type:'string'},title:{type:'string'}},required:['path']}}});
-    defs.push({type:'function',function:{name:'edit_file',description:'新建本地文件用 path、new_str、create_if_missing=true。工作区内同名同内容复用，内容不同自动编号。以返回的 path 为准，已展示就勿重复调用。修改已有文件必须提供 old_str 或行号。',parameters:{type:'object',properties:{path:{type:'string'},file_id:{type:'string'},old_str:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'},new_str:{type:'string'},create_if_missing:{type:'boolean'}},required:['new_str']}}});
-    defs.push({type:'function',function:{name:'search_files',description:'列目录或搜索本地文本。',parameters:{type:'object',properties:{query:{type:'string'},path:{type:'string'},max_results:{type:'integer'}}}}});
-    defs.push({type:'function',function:{name:'manage_files',description:'批量整理本地文件：查看体积统计(stat)、新建目录(mkdir)、移动/重命名(move)、复制(copy)、安全移入回收站(trash，可恢复)。',parameters:{type:'object',properties:{action:{type:'string',enum:['stat','mkdir','move','copy','trash']},path:{type:'string'},dest:{type:'string'},items:{type:'array',items:{type:'object',properties:{path:{type:'string'},dest:{type:'string'}},required:['path']}},overwrite:{type:'boolean'}},required:['action']}}});
+    defs.push({type:'function',function:{name:'show_file',description:'展示已有本地文件或预览图片、网页、文档。',parameters:{type:'object',properties:{path:{type:'string'},title:{type:'string'}},required:['path']}}});
+    defs.push({type:'function',function:{name:'edit_file',description:'新建用 path、new_str、create_if_missing=true，返回实际路径并自动展示。修改用 old_str 或行号定位。',parameters:{type:'object',properties:{path:{type:'string'},file_id:{type:'string'},old_str:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'},new_str:{type:'string'},create_if_missing:{type:'boolean'}},required:['new_str']}}});
+    defs.push({type:'function',function:{name:'search_files',description:'path 指定目录，默认仅会话目录。query 查名称和正文，names_only 只查文件和目录名。',parameters:{type:'object',properties:{names_only:{type:'boolean'},query:{type:'string'},path:{type:'string'},max_results:{type:'integer'}}}}});
+    defs.push({type:'function',function:{name:'manage_files',description:'本地文件统计、建目录、移动、复制或移入回收站。',parameters:{type:'object',properties:{action:{type:'string',enum:['stat','mkdir','move','copy','trash']},path:{type:'string'},dest:{type:'string'},items:{type:'array',items:{type:'object',properties:{path:{type:'string'},dest:{type:'string'}},required:['path']}},overwrite:{type:'boolean'}},required:['action']}}});
   }
   if(isToolEnabled(builtinTools,'desktop_automation')){
-    defs.push({type:'function',function:{name:'browser_control',description:'操控本机持久化 Edge/Chrome 浏览器（复用登录态）：启动(launch)、打开网址(open)、抓精简控件树(snapshot)、按编号点击(click)、填表或传 file_path 直灌本地文件正文(fill)、上传文件(upload)、滚动(scroll)、按键(press)、切标签(switch_tab/tabs)、状态(status)。',parameters:{type:'object',properties:{action:{type:'string',enum:['status','launch','tabs','open','switch_tab','snapshot','click','fill','press','scroll','upload','wait','eval_js']},url:{type:'string'},ref:{type:'string'},selector:{type:'string'},text:{type:'string'},file_path:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'},clear:{type:'boolean'},key:{type:'string'},direction:{type:'string',enum:['down','up']},amount:{type:'integer'},tab_index:{type:'integer'},title_contains:{type:'string'},new_tab:{type:'boolean'},seconds:{type:'number'},script:{type:'string'},cdp_url:{type:'string'}},required:['action']}}});
-    if(process.platform==='win32')defs.push({type:'function',function:{name:'desktop_gui',description:'操控 Windows 桌面图形软件（仅当 Shell/Python 与浏览器无法完成时使用）：列窗口(list_windows)、读控件树(inspect_window)、切焦点(focus_window)、点控件(click_control)、输入或粘贴文件(type_control)、快捷键(hotkey)、截屏(screenshot)、坐标点击/拖拽(click_xy/drag_xy/scroll_xy)。',parameters:{type:'object',properties:{action:{type:'string',enum:['status','list_windows','focus_window','inspect_window','click_control','type_control','hotkey','screenshot','click_xy','drag_xy','scroll_xy']},window_title:{type:'string'},control_name:{type:'string'},control_type:{type:'string'},text:{type:'string'},file_path:{type:'string'},clear:{type:'boolean'},double_click:{type:'boolean'},right_click:{type:'boolean'},keys:{type:'array',items:{type:'string'}},x:{type:'integer'},y:{type:'integer'},to_x:{type:'integer'},to_y:{type:'integer'},button:{type:'string'},clicks:{type:'integer'},amount:{type:'integer'}},required:['action']}}});
+    defs.push({type:'function',function:{name:'browser_control',description:'后台浏览器，open 直接打开网址。snapshot 获取控件编号，screenshot 看画面，frames 连拍拼图。长文填表用 file_path。',parameters:{type:'object',properties:{irreversible:{type:'boolean',description:'付款、永久删除、公开发布等重大操作设 true'},action:{type:'string',enum:['status','launch','tabs','open','switch_tab','snapshot','screenshot','read_snapshot','click','fill','press','scroll','upload','wait','eval_js']},snapshot_id:{type:'string'},offset:{type:'integer'},full:{type:'boolean'},url:{type:'string'},ref:{type:'string'},selector:{type:'string'},text:{type:'string'},file_path:{type:'string'},start_line:{type:'integer'},end_line:{type:'integer'},clear:{type:'boolean'},key:{type:'string'},direction:{type:'string',enum:['down','up']},amount:{type:'integer'},tab_index:{type:'integer'},frames:{type:'integer',minimum:1,maximum:4},title_contains:{type:'string'},new_tab:{type:'boolean'},seconds:{type:'number'},script:{type:'string'},cdp_url:{type:'string'}},required:['action']}}});
+    if(process.platform==='win32')defs.push({type:'function',function:{name:'desktop_gui',description:'后台直接 inspect_window 再按控件名操作，无需聚焦。无控件时先截窗口，_xy 用图内坐标，返回新画面。',parameters:{type:'object',properties:{irreversible:{type:'boolean',description:'付款、永久删除、公开发布等重大操作设 true'},action:{type:'string',enum:['status','list_windows','focus_window','inspect_window','read_snapshot','click_control','type_control','hotkey','screenshot','move_xy','click_xy','drag_xy','scroll_xy']},snapshot_id:{type:'string'},offset:{type:'integer'},full:{type:'boolean'},window_title:{type:'string'},foreground:{type:'boolean',description:'true 接管真实键鼠，用屏幕坐标'},control_name:{type:'string'},control_type:{type:'string'},text:{type:'string'},file_path:{type:'string'},clear:{type:'boolean'},double_click:{type:'boolean'},right_click:{type:'boolean'},keys:{type:'array',items:{type:'string'}},x:{type:'integer'},y:{type:'integer'},to_x:{type:'integer'},to_y:{type:'integer'},button:{type:'string'},clicks:{type:'integer'},amount:{type:'integer'}},required:['action']}}});
   }
   if(isToolEnabled(builtinTools,'local_kb')&&ragEngine.parseKbDirs(kbDirs).length){
     defs.push({type:'function',function:{name:'search_knowledge_base',description:'检索本地知识库文档。',parameters:{type:'object',properties:{query:{type:'string'},queries:{type:'array',items:{type:'string'}},top_k:{type:'integer'}}}}});
   }
   const hasSvg=isToolEnabled(builtinTools,'render_svg');
   if(hasImg||hasPy||hasAgent||hasPlugins||isToolEnabled(builtinTools,'desktop_automation')){
-    const topics=[...(isToolEnabled(builtinTools,'desktop_automation')?['browser',...(process.platform==='win32'?['desktop']:[])]:[]),...(hasImg?['sd_paint']:[]),...(hasPy?['office','docx','xlsx','pptx','pdf','chart','audio','svg_rig',...(caps.design?['design']:[]),...(caps.blender?['blender']:[]),...(caps.forma?['cad_3d']:[]),...(caps.godot?['godot']:[])]:[]),...(hasSvg?['web_animation']:[]),...(hasAgent?['local_skills']:[]),...(hasPlugins?['plugins']:[])];
-    const hintParts=[...(hasImg?['sd_paint']:[]),...(hasPy?['office','docx','xlsx','pptx','pdf','chart','audio',...(caps.design?['design[D2·Typst·矢量化]']:[]),...(caps.blender?['blender[写实3D·角色/材质/动画]']:[]),...(caps.forma?['cad_3d[参数化硬表面3D·机械/道具/stl/glb]']:[]),...(caps.godot?['godot[原生2D/3D游戏]']:[])]:[]),...(hasSvg?['web_animation[网页与多文件前端]']:[])];
-    defs.push({type:'function',function:{name:'get_tool_guide',description:`查询套件接口。主题（${hintParts.join(' / ')}）或本地技能与插件。`,parameters:{type:'object',properties:{topic:{type:'string',enum:[...new Set(topics)]},skill:{type:'string'},skills:{type:'array',items:{type:'string'}},query:{type:'string'}},required:['topic']}}});
+    const topics=[...(isToolEnabled(builtinTools,'desktop_automation')?['browser',...(process.platform==='win32'?['desktop']:[])]:[]),...(hasImg?['sd_paint']:[]),...(hasPy?['office','docx','xlsx','pptx','pdf','chart','audio','svg_rig','cutout',...(caps.design?['design']:[]),...(shapeAvailable?['shape']:[]),...(hasAssembly?['assembly']:[]),...(caps.blender?['blender']:[]),...(caps.godot?['godot']:[])]:[]),...(hasSvg?['web_animation']:[]),...(hasAgent?['local_skills']:[]),...(hasPlugins?['plugins']:[])];
+    const hintParts=[...(hasImg?['sd_paint[明确要求画图时先读，解锁 sd_paint_png]']:[]),...(hasPy?['office','docx','xlsx','pptx','pdf','chart','audio','cutout[PSD·角色动画·动态壁纸]',...(caps.design?['design[D2·Typst·矢量化]']:[]),...(caps.blender?['blender[精确几何·场景·动画]']:[]),...(caps.godot?['godot[原生2D/3D游戏]']:[])]:[]),...(hasSvg?['web_animation[网页与多文件前端]']:[])];
+    defs.push({type:'function',function:{name:'get_tool_guide',description:`查套件（${hintParts.join(' / ')}）或本地技能与插件。`,parameters:{type:'object',properties:{topic:{type:'string',enum:[...new Set(topics)]},skill:{type:'string'},skills:{type:'array',items:{type:'string'}},query:{type:'string'}},required:['topic']}}});
   }
   return defs.filter(d=>toolAllowed(builtinTools,d.function.name));
 }
@@ -205,8 +232,8 @@ function searchTools(query,{builtinTools,plugins,root}={}){
 
 function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={}){
   const t=String(topic||'').trim().toLowerCase();
-  if(t==='browser')return {ok:true,content:'先 status 检查浏览器与依赖，再 launch/open；snapshot 获取当前页面 ref 后再 click/fill，导航后重新 snapshot。优先用 file_path 输入长文。点击成功不等于提交成功：操作后 snapshot 查证。发布、付款、删除须审批；失败或拒绝不得声称完成。'};
-  if(t==='desktop')return {ok:true,content:'仅 Windows。先 status/list_windows，再 inspect_window 获取真实标题与控件，随后操作；坐标操作前截图核对。操作后再次 inspect_window/screenshot 验证。依赖缺失应报告；失败或拒绝不得声称完成。'};
+  if(t==='browser')return {ok:true,content:'用 launch/open 打开页面，snapshot 获取控件 ref，click/fill 操作后再看页面结果。长文用 file_path。'};
+  if(t==='desktop')return {ok:true,content:'用 list_windows 找窗口，inspect_window 定位控件，screenshot 查看操作结果。'};
   const reqNames=[];
   if(Array.isArray(skillsList)){for(const s of skillsList){const v=String(s||'').trim();if(v)reqNames.push(v);}}
   if(skillName){for(const v of String(skillName).split(/[,，\n]+/).map(x=>x.trim()).filter(Boolean))if(!reqNames.includes(v))reqNames.push(v);}
@@ -249,7 +276,7 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
       if(fs.existsSync(gf)){try{userRule=fs.readFileSync(gf,'utf8').trim();}catch{}}
     }
     const baseModels=root?listSdModels(root).map((m,i)=>i===0?`${m.name} [默认]${m.note?' ('+m.note.replace(/\r?\n+/g,' ')+')':''}`:`${m.name}${m.note?' ('+m.note.replace(/\r?\n+/g,' ')+')':''}`):[];
-    return {ok:true,guide_kind:'catalog',guide_source:'models/sd_loras/_guide.txt',workflow:['先读取 user_rule（即 _guide.txt 总则）','按总则选择具体 LoRA','调用 get_tool_guide(topic=sd_paint, skills=[精确名称]) 读取明细','按明细重写提示词并调用 sd_paint_png，成功返回图片才算完成'],base_models:baseModels,loras,user_rule:userRule,params:'可选参数：width/height、steps、cfg_scale、sampler、seed、model、upscale（1.5x 高清重绘）、source_latest（精修本会话上一张成图，原参数可省略）、source_attachment、strength、loras([{"name":"...","weight":0.8}])',next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint',skills:['清单中的相关 LoRA 精确名称']}},note:'这是目录，不是 LoRA 明细。先按角色/画风/用途核对清单，对相关候选用 skills 读取说明后再选用；标有说明的所选 LoRA 必须读取触发词和限制。没有匹配项可不使用，不要为凑 LoRA 乱选。DMD2 等加速 LoRA 自动添加，不代表已使用角色/风格 LoRA。'};
+    return {ok:true,guide_kind:'catalog',guide_source:'models/sd_loras/_guide.txt',workflow:['prompt 和 negative_prompt 均用逗号分隔的英文标签，中文需求先译成英文，保留 LoRA 触发词','先读取 user_rule（即 _guide.txt 总则）','默认直接生图，按需选角色或指定画风','选配时用 get_tool_guide(topic=sd_paint, skills=[精确名称]) 读取明细','调用 sd_paint_png'],base_models:baseModels,loras,user_rule:userRule,params:'可选参数：width/height、steps、cfg_scale、sampler、seed、model、upscale（1.5x 高清重绘）、source_latest（精修本会话上一张成图，原参数可省略）、source_attachment、strength、loras([{"name":"...","weight":0.8}])',note:'已开启的加速 LoRA 自动添加。'};
   }
   if(['chart','plot','figure','academic','heatmap','visualization','chart_design'].includes(t)){
     const chartSkill=readCustomSkill(root,'chart_design')||'';
@@ -265,6 +292,7 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
   const {officeGuide,guides}=require('./lib/office-guides.cjs');
   if(Object.hasOwn(guides,t)||t==='ppt')return officeGuide(t==='ppt'?'pptx':t);
   if(['run_python','office','office_kit'].includes(t))return {ok:true,formats:guides,note:'用附件路径读取，成品另存到当前目录。'};
+  if(t==='cutout')return {ok:true,content:readCustomSkill(root,'cutout')};
   if(['svg','svg_rig','render_svg'].includes(t)){
     const svgSkill=readCustomSkill(root,'svg_rig')||'';
     const apiCheat=[
@@ -283,13 +311,11 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
     const content=readCustomSkill(root,'audio_design')||'';
     if(content)return {ok:true,skill:'audio_design',content};
   }
+  if(t==='assembly'&&assemblyReady(root))return {ok:true,content:readCustomSkill(root,'assembly')};
+  if(t==='shape')return {ok:true,content:'generate_3d 用 attachment_id 重建单张图片，或用英文 prompt 生成参考图。'};
   if(['blender','3d','blender_3d','bpy'].includes(t)){
     const content=readCustomSkill(root,'blender_3d')||'';
     if(content)return {ok:true,skill:'blender_3d',content};
-  }
-  if(['cad_3d','forma','forma_3d','cad','stl','3mf'].includes(t)){
-    const content=readCustomSkill(root,'forma_3d')||'';
-    if(content)return {ok:true,skill:'forma_3d',content};
   }
   if(['design','design_suite','d2','typst','vtracer','vector','diagram'].includes(t)){
     const content=readCustomSkill(root,'design_suite')||'';
@@ -306,7 +332,7 @@ function getToolGuide(topic,root,skillName='',skillsList=[],{plugins,query=''}={
   // Direct skill name fallback
   const direct=readCustomSkill(root,t);
   if(direct)return {ok:true,skill:t,content:direct};
-  return {ok:false,error:`未知说明书主题：${topic}（可用：office / chart / audio / design / blender / cad_3d / godot / web_animation / sd_paint / svg_rig / local_skills）`};
+  return {ok:false,error:`未知说明书主题：${topic}（可用：office / chart / audio / design / blender / godot / web_animation / sd_paint / svg_rig / local_skills）`};
 }
 
 function buildImageGuideSnippet(root){
@@ -337,39 +363,33 @@ function buildImageGuideSnippet(root){
 
 
 function toolSystemPrompt(builtinTools,root='',workRoot='',opts={}){
-  if(builtinTools?.mode==='readonly')return '只读分析模式：使用检索与读取工具查证后直接回答。';
-  const hasTools=['generate_image','web_search','run_python','attachment_reader','local_agent','desktop_automation'].some(id=>isToolEnabled(builtinTools,id));
-  const hasPreview=isToolEnabled(builtinTools,'render_svg');
-  if(!hasTools&&!hasPreview)return '';
-  const hasPy=isToolEnabled(builtinTools,'run_python');
-  const caps=hasPy?detectCreativeCapabilities(root):{godot:false,blender:false,forma:false,design:false};
+  if(builtinTools?.mode==='readonly')return '当前为只读模式。';
+  const defs=opts.definitions||getToolDefinitions(builtinTools,{root});
+  const names=new Set(defs.map(d=>d.function.name));
+  const hasPy=names.has('run_python'),hasPreview=isToolEnabled(builtinTools,'render_svg');
+  const caps=hasPy?detectCreativeCapabilities(root):{};
   const lines=[];
-  lines.push('请求边界：用户仅要求查阅、解释或比较工具说明时，读取后直接回答说明内容，不执行创作/操作，不要求用户再提供创作指令。只有明确执行请求或工具返回未执行的前置要求时才继续操作。');
-  if(opts?.webSearchForced&&isToolEnabled(builtinTools,'web_search')){
-    lines.push('联网状态：已开启联网搜索，需核查事实或时效信息优先调 `web_search`。');
-  }
-  if(hasTools){
-    lines.push('首次用套件先查 get_tool_guide(topic)，收到说明后再调用。已有说明直接用。Word→docx，Excel→xlsx，PPT→pptx，PDF→pdf，多格式→office，图表→chart，音频→audio，SVG动画→svg_rig，生图→sd_paint，网页→web_animation，本地技能→local_skills。');
-  }
-  if(hasPreview){
-    if(hasPy){
-      const assetEngines=[...(caps.blender?['Blender']:[]),...(caps.forma?['Forma']:[])];
-      const gameRule=caps.godot
-        ?`动作/物理类 2D 与原生 3D 游戏优先 Godot 4${assetEngines.length?`（可配 ${assetEngines.join('/')} \`.glb\` 资产）`:''}`
-        :'多模块应用与复杂游戏用 `edit_file` 拆多文件工程';
-      const threeDRule=caps.blender&&caps.forma?'；3D 分工：机械/道具/3D打印用 Forma(cad_3d)，角色/材质/动画用 Blender':'';
-      const designNote=caps.design?'（含 D2图/Typst PDF/矢量化）':'';
-      lines.push(`创作路由：轻量网页/交互直出单文件 \`\`\`html（或 \`\`\`mermaid）；${gameRule}；文档/图表/音频/3D/设计${designNote}走 \`run_python\`${threeDRule}。`);
-    }else{
-      lines.push('页面与图形：直接输出单文件 ```html / ```svg / ```mermaid。');
+  if(names.has('load_tools'))lines.push('按需用 load_tools 加载工具。');
+  if(opts.webSearchForced&&names.has('web_search'))lines.push('已开启联网搜索，按需用 web_search。');
+  if(names.has('get_tool_guide')){
+    const topics=[];
+    if(hasPy)topics.push('Word/docx、Excel/xlsx、PPT/pptx、PDF/pdf、多格式/office');
+    if(defs.some(d=>d.function.parameters?.properties?.topic?.enum?.includes('sd_paint'))){
+      topics.push('生图/sd_paint');
     }
+    lines.push('套件用法查 get_tool_guide(topic)。'+topics.join('，'));
   }
-  if(hasPy||isToolEnabled(builtinTools,'local_agent')){
-    lines.push('文件交付：当前使用用户电脑的本地文件系统。实际写入文件，使用工具返回的真实路径，勿编造 sandbox:/mnt/data/ 下载链接。新建文件或 Python 返回的文件会自动展示卡片，不要重复贴链接、图片路径或全文。'+
-      (isToolEnabled(builtinTools,'local_agent')?'仅需展示已有文件时，调用 show_file 一次。':''));
+  if(hasPy&&caps.godot)lines.push('Godot 4 工程查 godot。');
+  if(names.has('generate_3d'))lines.push('需要新建 3D 资产时可用 generate_3d。');
+  if(hasPy)lines.push('文档、图表、音频'+(caps.design?'、D2图':'')+'用 run_python。'+(caps.blender?'场景动画查 blender。':''));
+  if(hasPreview)lines.push('网页与图表预览用 ```html、```svg 或 ```mermaid。');
+  if(hasPy||names.has('edit_file')){
+    lines.push('本地文件系统，成品自动展示。'+(names.has('show_file')?'已有文件用 show_file。':''));
+    if(workRoot)lines.push('项目目录：'+workRoot+'。');
   }
-  if(isToolEnabled(builtinTools,'local_agent')&&workRoot)lines.push(`项目目录：${workRoot}。`);
-  if(process.platform==='win32'&&isToolEnabled(builtinTools,'desktop_automation'))lines.push('桌面操作顺序：文件整理用 `manage_files`/`run_powershell` → 网页后台用 `browser_control`（长文传 `file_path`）→ 纯桌面软件用 `desktop_gui`。');
+  if(hasPy||names.has('browser_control')||names.has('edit_file'))lines.push('按需回读、测试或截图核对结果，发现偏差可修正后复查。');
+  const routes=[['manage_files','文件'],['browser_control','网页'],['desktop_gui','桌面']].filter(([name])=>names.has(name));
+  if(routes.length>1)lines.push(routes.map(([name,label])=>label+'用 '+name).join('，')+'。');
   return lines.join('\n');
 }
 
@@ -630,7 +650,7 @@ async function searchWikiApi(q,baseUrl,source,limit,signal){
     const data=await r.json();
     const list=Array.isArray(data?.query?.search)?data.query.search:[];
     const origin=baseUrl.replace(/\/(?:w\/)?api\.php$/i,'');
-    const wikiPrefix=source==='moegirl'?`${origin}/`:`${origin}/wiki/`;
+    const wikiPrefix=`${origin}/wiki/`;
     for(const item of list){
       if(item?.title){
         out.push({
@@ -673,24 +693,10 @@ function registerSearchUrl(item,query=''){
   return id;
 }
 
-function extractQueryTerms(query){
-  const stop=new Set(['外貌','特征','外貌特征','外观','形象','设定','原文','资料','资料原文','原文资料','互联网','互联网上','网上','查找','找一下','搜索','检索','请问','详细','具体','简介','介绍','什么','怎么','如何','关于','哪些','谁','哪里','什么时候','the','and','for','with','what','how','who','where','appearance','features','original','text','description']);
-  const stripped=String(query||'')
-    .replace(/(?:外貌特征|资料原文|原文资料|互联网上|找一下|介绍一下|什么时候|哪些|外貌|特征|外观|形象|设定|原文|资料|互联网|查找|搜索|检索|请问|详细|具体|简介|介绍)/g,' ')
-    .replace(/([\u4e00-\u9fff])([a-zA-Z0-9])/g,'$1 $2')
-    .replace(/([a-zA-Z0-9])([\u4e00-\u9fff])/g,'$1 $2');
-  const raw=stripped.toLowerCase().split(/[\s,，。、？！?!+|/·_-]+/).map(t=>t.trim()).filter(t=>t.length>=2);
-  const core=raw.filter(t=>!stop.has(t));
-  const years=core.filter(t=>/^20\d{2}$/.test(t));
-  const entities=core.filter(t=>!/^20\d{2}$/.test(t));
-  return {all:[...new Set(raw)],core:[...new Set(core.length?core:raw)],years:[...new Set(years)],entities:[...new Set(entities)]};
-}
-
+const segmenter=new Intl.Segmenter(undefined,{granularity:'word'});
 function rankSearchResults(items,query){
-  const {all:tokens,core:coreTokens,years,entities}=extractQueryTerms(query);
-  const wantDict=/字义|读音|拼音|组词|成语|汉典|字典|释义/.test(query);
-  const wantApi=/api|定价|价格|官网|文档|token|pricing|console/i.test(query);
-  const wantFresh=/202[5-9]|最近|最新|今年|刚刚|近期|名单|出席|新闻|recent|latest|current/i.test(query);
+  const phrase=String(query||'').normalize('NFKC').trim().toLowerCase();
+  const terms=[...new Set(Array.from(segmenter.segment(phrase)).filter(x=>x.isWordLike).map(x=>x.segment))];
   const seen=new Set();
   const scored=[];
   for(const item of items){
@@ -699,40 +705,13 @@ function rankSearchResults(items,query){
     const normUrl=item.url.replace(/#.*$/,'');
     if(seen.has(normUrl))continue;
     seen.add(normUrl);
-    let score=0;
-    const titleLow=item.title.toLowerCase();
-    const hay=(`${item.title} ${item.snippet} ${item.url}`).toLowerCase();
-    let entityHits=0,yearHits=0;
-    for(const t of entities){
-      if(titleLow.includes(t)){score+=7;entityHits++;}
-      else if(hay.includes(t)){score+=4;entityHits++;}
-    }
-    for(const y of years){
-      if(hay.includes(y)){score+=3;yearHits++;}
-    }
-    if(entities.length>=1&&entityHits===0)continue;
-    if(entities.length===0&&years.length>=1&&yearHits===0)continue;
-    for(const t of tokens){
-      if(!coreTokens.includes(t)&&hay.includes(t))score+=1;
-    }
-    const multiCovered=entities.length<=1?entityHits>=1:entityHits>=2;
-    if(entities.length>=2&&entityHits>=2)score+=14;
-    if(entities.length>=2&&entityHits===1)score-=6;
-    if(item.source==='tavily'||item.source==='bocha')score+=6;
-    if(wantFresh){
-      if(/2026|2025|天前|小时前|分钟前|刚刚|最新/i.test(hay))score+=4;
-      if(/wikipedia\.org/i.test(item.url)&&!/2026/.test(hay))score-=2;
-    }else if(multiCovered&&/moegirl\.org|wikipedia\.org|baike\.baidu\.com|fandom\.com|danbooru|github\.com|arxiv\.org|36kr\.com|zhihu\.com|bilibili\.com/i.test(item.url)){
-      score+=4;
-    }
-    if(multiCovered&&/萌娘百科|36氪|知乎|哔哩哔哩|bilibili/i.test(item.title))score+=2;
-    if(!wantApi&&/platform\.deepseek\.com|chat\.deepseek\.com|api-docs\.deepseek\.com/i.test(item.url))score-=8;
-    if(!wantDict&&/zdic\.net|hanyu\.baidu\.com|5156edu\.com/i.test(item.url))score-=8;
-    if(item.snippet&&item.snippet.length>20)score+=1;
-    scored.push({...item,_score:score,_entityHits:entityHits,_multiCovered:multiCovered});
+    const title=item.title.normalize('NFKC').toLowerCase();
+    const snippet=String(item.snippet||'').normalize('NFKC').toLowerCase();
+    let score=phrase&&title.includes(phrase)?terms.length:0;
+    for(const term of terms)score+=title.includes(term)?2:snippet.includes(term)?1:0;
+    scored.push({item,score});
   }
-  scored.sort((a,b)=>b._score-a._score);
-  return scored.map(({_score,_entityHits,_multiCovered,...rest})=>rest);
+  return scored.sort((a,b)=>b.score-a.score).map(row=>row.item);
 }
 
 async function resolveRedirectUrl(rawUrl,signal){
@@ -759,36 +738,30 @@ async function runSingleQuery(q,limit,signal,searchCfg={}){
       }
     }
   }
-  const {core:coreTerms}=extractQueryTerms(q);
-  const coreQ=coreTerms.slice(0,4).join(' ');
-  const relaxed=(coreQ&&coreQ.toLowerCase()!==q.trim().toLowerCase()&&coreTerms.length<=3)?coreQ:'';
   const webTasks=[
     searchBingRss(q,limit,signal),
-    ...(relaxed?[searchBingRss(relaxed,limit,signal)]:[]),
     searchBing(q,limit,signal),
     searchDuckDuckGo(q,limit,signal),
     ...(hasCjk?[searchBaidu(q,limit,signal),searchSogou(q,limit,signal)]:[])
   ];
   const wikiTasks=[
-    searchWikiApi(q,'https://zh.moegirl.org.cn/api.php','moegirl',3,signal),
     searchWikiApi(q,hasCjk?'https://zh.wikipedia.org/w/api.php':'https://en.wikipedia.org/w/api.php','wikipedia',3,signal)
   ];
   const [webSettled,wikiSettled]=await Promise.all([Promise.all(webTasks),Promise.all(wikiTasks)]);
   let flat=webSettled.flat().concat(wikiSettled.flat());
   let ranked=rankSearchResults(flat,q);
-  const effectiveQ=relaxed||q;
   if(ranked.length<2){
-    const bingBrowser=await searchWithChromium(effectiveQ,limit,'bing');
+    const bingBrowser=await searchWithChromium(q,limit,'bing');
     flat=flat.concat(bingBrowser);
     ranked=rankSearchResults(flat,q);
   }
   if(ranked.length<2&&hasCjk){
-    const baiduBrowser=await searchWithChromium(effectiveQ,limit,'baidu');
+    const baiduBrowser=await searchWithChromium(q,limit,'baidu');
     flat=flat.concat(baiduBrowser);
     ranked=rankSearchResults(flat,q);
   }
   if(ranked.length<2){
-    const fallback=await searchJinaFallback(effectiveQ,limit,signal);
+    const fallback=await searchJinaFallback(q,limit,signal);
     flat=flat.concat(fallback);
     ranked=rankSearchResults(flat,q);
   }
@@ -856,7 +829,21 @@ async function enrichSearchResultsWithRerank(items,focusQuery,signal,onStatus,{r
   return okCount;
 }
 
-async function webSearch({query,queries,count},signal,onStatus,searchCfg={}){
+async function webSearch({query,queries,count,image_queries,illustrate},signal,onStatus,searchCfg={}){
+  if(illustrate===true&&query){
+    const web=await webSearch({query,queries,count},signal,onStatus,searchCfg);
+    const topics=require('./lib/search-images.cjs').topics(query,web.results||web.groups.flatMap(g=>g.results));
+    return {...web,...await webSearch({image_queries:topics},signal,onStatus,searchCfg)};
+  }
+  const pictures=Array.isArray(image_queries)?[...new Set(image_queries.filter(q=>typeof q==='string'&&q.trim()))].slice(0,3):[];
+  if(pictures.length){
+    onStatus?.('正在查找参考图…');
+    const [images,web]=await Promise.all([
+      require('./lib/search-images.cjs').searchImages(pictures,smartFetch,decodeHtml,signal),
+      query||queries?.length?webSearch({query,queries,count},signal,onStatus,searchCfg):{}
+    ]);
+    return {...web,images,displayed:images.length};
+  }
   const qList=[];
   if(Array.isArray(queries))for(const x of queries){const s=String(x||'').trim();if(s)qList.push(s);}
   const single=String(query||'').trim();
@@ -1005,7 +992,7 @@ function runCommand(cmd,args,{cwd,env,timeout=60000,signal,onOutput}={}){
   });
 }
 
-async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,onStatus}={}){
+async function runPython(root,{code,workdir,sessionId,projectRoot},signal,{requestApproval,onStatus,temporary=false,timeoutMs}={}){
   const outRoot=sessionId?path.join(root,'data','tool_outputs','sessions',String(sessionId)):path.join(root,'data','tool_outputs');
   const scriptDir=path.join(outRoot,'_scripts');
   fs.mkdirSync(scriptDir,{recursive:true});
@@ -1018,12 +1005,15 @@ async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,o
   const scriptFile=path.join(scriptDir,'run_'+Date.now()+'_'+randomUUID().slice(0,6)+'.py');
   fs.writeFileSync(scriptFile,String(code||''),'utf8');
   const candidates=pythonCandidates(root,[scriptFile]);
-  const pyEnv={PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1',PYTHONDONTWRITEBYTECODE:'1',MPLBACKEND:'Agg',TMP:cwd,TEMP:cwd,TMPDIR:cwd,...(root?{PROFICIENCY_ROOT:root}:{}),PYTHONPATH:pythonModuleDir+(process.env.PYTHONPATH?path.delimiter+process.env.PYTHONPATH:'')};
+  const pyEnv={PROFICIENCY_WORKSPACE:projectRoot||cwd,PROFICIENCY_OUTPUT:outRoot,PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1',PYTHONDONTWRITEBYTECODE:'1',MPLBACKEND:'Agg',TMP:cwd,TEMP:cwd,TMPDIR:cwd,...(root?{PROFICIENCY_ROOT:root}:{}),PYTHONPATH:pythonModuleDir+(process.env.PYTHONPATH?path.delimiter+process.env.PYTHONPATH:'')};
+  const shapeList=scriptFile+'.glb-list';
+  if(/\bshape_bridge\b/.test(String(code)))pyEnv.SHAPE_OUTPUT_LIST=shapeList;
+  try{
   let result,lastErr,usedBin=null,usedPrefix=[];
   for(const [bin,args] of candidates){
     try{
-      const pyTimeout=/\b(?:blender_bridge|render_headless|build_forma_model)\b/.test(String(code||''))?180000:60000;
-      const r=await runCommand(bin,args,{cwd,env:pyEnv,timeout:pyTimeout,signal});
+      const pyTimeout=/\bshape_bridge\b/.test(String(code))?600000:/\b(?:blender_bridge|assembly_bridge|render_headless)\b/.test(String(code||''))?180000:60000;
+      const r=await runCommand(bin,args,{cwd,env:pyEnv,timeout:timeoutMs??pyTimeout,signal});
       if(r.exitCode===9009||/Microsoft Store|Python was not found|No installed Python found/i.test(r.stderr)){lastErr=Error(r.stderr||'Windows Store Python 占位符');continue;}
       result=r;usedBin=bin;usedPrefix=args.slice(0,-1);break;
     }catch(e){lastErr=e;if(e.code!=='ENOENT')throw e;}
@@ -1036,7 +1026,7 @@ async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,o
     if(modM){
       const rawMod=modM[1].split('.')[0];
       const pkg=PIP_MAP[rawMod]||rawMod;
-      const INTERNAL_MODS=new Set(['office_tasks','office_kit','officekit','svg_kit','svgkit','creative_kit','creativekit','blender_bridge','blenderbridge','audio_kit','audiokit','browser_kit','desktop_kit','docx_extract','pptx_preview']);
+      const INTERNAL_MODS=new Set(['office_tasks','office_kit','officekit','cutout_kit','svg_kit','svgkit','creative_kit','creativekit','shape_bridge','blender_bridge','blenderbridge','audio_kit','audiokit','browser_kit','desktop_kit','docx_extract','pptx_preview']);
       if(INTERNAL_MODS.has(rawMod.toLowerCase())){
         if(rawMod.toLowerCase()==='officekit')result={...result,stderr:(result.stderr||'')+'\n[提示] 内置模块名为 office_kit（带下划线），请改用 from office_kit import ...'};
         if(rawMod.toLowerCase()==='svgkit')result={...result,stderr:(result.stderr||'')+'\n[提示] 内置模块名为 svg_kit（带下划线），请改用 from svg_kit import ...'};
@@ -1068,12 +1058,26 @@ async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,o
       }
     }catch{}
   }
+  if(pyEnv.SHAPE_OUTPUT_LIST&&fs.existsSync(shapeList)){
+    try{
+      const own=new Set(fs.readFileSync(shapeList,'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line)));
+      for(let i=files.length-1;i>=0;i--){
+        if(/\.glb$/i.test(files[i].name)&&!own.has(files[i].name)) files.splice(i,1);
+      }
+    }finally{fs.rmSync(shapeList,{force:true});}
+  }
   let error_summary='';
   if(result.exitCode!==0&&result.stderr){
     const errLines=result.stderr.split(/\r?\n/).map(s=>s.trim()).filter(Boolean);
     const lastLine=errLines[errLines.length-1]||'';
     const lineM=[...errLines].reverse().find(l=>/^File\s+".*",\s+line\s+\d+/i.test(l))?.match(/line\s+(\d+)/i);
     error_summary=lastLine+(lineM?` (line ${lineM[1]})`:'');
+  }
+  if(result.exitCode===0){
+    for(const file of files.filter(f=>/\.obj$/i.test(f.name)&&f.size<16*1024*1024)){
+      try{require('./lib/glb-preview.cjs').parseObj(fs.readFileSync(file.path,'utf8'));}
+      catch(e){return {ok:false,error:file.name+' · '+e.message+'。检查 OBJ 面索引，正索引从 1 开始。',cwd,files:files.filter(f=>f!==file)};}
+    }
   }
   const documents=files.filter(f=>/\.(docx|pptx|xlsx|pdf)$/i.test(f.name)&&f.size<32*1024*1024).slice(0,8);
   if(documents.length&&result.exitCode===0){
@@ -1092,6 +1096,10 @@ async function runPython(root,{code,workdir,sessionId},signal,{requestApproval,o
   }
   const hasAutoRender=files.some(f=>/\.(png|jpe?g|webp|gif|svg|html?)$/i.test(f.name||''));
   return {ok:result.exitCode===0,exitCode:result.exitCode,stdout:(result.stdout||'').slice(0,6000),stderr:(result.stderr||'').slice(0,1800),...(error_summary?{error_summary}:{}),...(hasAutoRender?{note:'产物已自动在对话中渲染展示。'}:{}),cwd,files};
+  }finally{
+    if(temporary)fs.rmSync(scriptFile,{force:true});
+    if(pyEnv.SHAPE_OUTPUT_LIST)fs.rmSync(shapeList,{force:true});
+  }
 }
 
 function findSdBinary(root){
@@ -1135,8 +1143,37 @@ function parseSdProgress(chunk,state){
   }
   return label;
 }
-function shouldUnloadLlmForImage(st){
+const kvTransfer=require('./lib/kv-transfer.cjs');
+async function withToolMemory({runtime,preservePrompt,signal,onStatus,lockImage,unlockImage},requiredMiB,run){
+  const status=runtime?.status?await runtime.status():null;
+  if(!shouldUnloadLlmForImage(status,requiredMiB))return run();
+  lockImage?.();
+  let ticket;
+  try{
+    signal?.throwIfAborted();
+    if(preservePrompt)ticket=await kvTransfer.save(runtime,signal);
+    signal?.throwIfAborted();
+    onStatus?.('暂时卸载语言模型，释放内存');
+    await runtime.stop();
+    try{
+      signal?.throwIfAborted();
+      return await run();
+    }finally{
+      onStatus?.('恢复语言模型');
+      await runtime.start();
+      if(!signal?.aborted)await runtime.ensureReady(signal);
+      if(ticket)await kvTransfer.restore(runtime,ticket,signal);
+    }
+  }finally{kvTransfer.discard(ticket);unlockImage?.()}
+}
+function hasShape(root){
+  return !!root&&['hyshape/worker.py','hyshape/project.py','hyshape/raster.dll','hyshape/config.yaml','hyshape/model.fp16.safetensors','hyshape/src/hy3dgen/shapegen/pipelines.py','spar3d/env/Scripts/python.exe','spar3d/foreground.py','spar3d/u2netp.onnx'].every(f=>fs.existsSync(path.join(root,'apps',f)));
+}
+function shouldUnloadLlmForImage(st,requiredMiB=12288){
   if(!st?.online||!st?.owned)return false;
+  if(st.sleeping)return false;
+  if(Number.isFinite(st.freeMiB))return st.freeMiB<requiredMiB;
+  if(requiredMiB<4096)return false;
   const active=st.models?.find(m=>m.name===st.config?.model);
   if(!active||!Number.isFinite(active.size))return true;
   return active.size>=8*1024*1024*1024;
@@ -1205,7 +1242,7 @@ function findSdModel(root,requestedName=''){
 }
 
 
-const DEFAULT_HIRES_STRENGTH=0.40;
+const DEFAULT_HIRES_STRENGTH=0.28;
 const DEFAULT_EXTERNAL_HIRES_STRENGTH=0.34;
 
 function readImageRecord(imagePath){
@@ -1224,7 +1261,7 @@ function validateRefinePath(root,imagePath){
   const file=fs.realpathSync(imagePath);
   const relative=path.relative(base,file);
   if(!relative||relative.startsWith('..'+path.sep)||relative==='..'||path.isAbsolute(relative)||!fs.statSync(file).isFile()||!/\.png$/i.test(file))throw Error('仅允许精修工作台生图目录内的 PNG');
-  return path.resolve(imagePath);
+  return file;
 }
 
 function inheritImageParams(args,meta){
@@ -1235,7 +1272,7 @@ function inheritImageParams(args,meta){
 }
 
 function resolveHiresSampling(root,prompt,loras,baseParams){
-  const hit=listSdLoras(root).find(x=>/dmd2/i.test(x.name));
+  const hit=speedMatch(listSdLoras(root),speedPresets.dmd2);
   const profile=hit?speedPresets.dmd2:null;
   const style=loras.filter(l=>!isSpeedLora(l.name));
   const cleaned=prompt.replace(/(?:,\s*)?<lora:([^:>]+):[^>]+>/gi,(tag,name)=>isSpeedLora(name)?'':tag).trim();
@@ -1255,7 +1292,7 @@ async function resizeForHires(sharp,source,target,out,original){
   await sharp(resized.data).extend({top,bottom:dy-top,left,right:dx-left,extendWith:'copy'}).png().toFile(out);
 }
 
-async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,sdCfgScale,attachments,sessionAttachmentIds,sessionId,userText,readLoraGuides,onStatus,onImageReady,signal,sourceImage,latestImage,outputDir}={}){
+async function generateImage(root,runtime,args,{preservePrompt,builtinTools,sdClipSkip,sdSteps,sdCfgScale,attachments,sessionAttachmentIds,sessionId,readLoraGuides,onStatus,onImageReady,signal,sourceImage,latestImage,outputDir}={}){
   let source=sourceImage?validateRefinePath(root,sourceImage):'';
   if(args.source_attachment&&!source){
     const sid=String(args.source_attachment).trim();
@@ -1263,13 +1300,14 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
     if(!row||!row.mime.startsWith('image/')||!fs.existsSync(row.file)||!sessionAttachmentIds?.includes(sid))throw Error('未找到当前会话中的图片附件');
     source=row.file;
   }
-  const useLatest=args.source_latest===true||(args.upscale===true&&!source&&/(?:上一张|这张|刚生成的图|刚才的图|上一幅|last image|previous image)/i.test(userText||''));
+  const useLatest=args.source_latest===true;
   if(useLatest&&!source){
     if(!latestImage)throw Error('当前会话没有可精修的成图');
     source=validateRefinePath(root,latestImage);
   }
   const inherited=source?readImageRecord(source):null;
   const externalNoPrompt=!!source&&!inherited;
+  const submitted=args;
   args=inheritImageParams(args,inherited);
   const wantHires=args.upscale===true||useLatest||!!sourceImage;
   const refineSource=!!source&&wantHires;
@@ -1293,6 +1331,11 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
       selectedModel=mr.hit;
     }
   }
+  // Check only new agent-authored text. Preserve saved settings on direct refinements.
+  if(readLoraGuides){
+    const fields=['prompt','negative_prompt'].filter(k=>/\p{Script=Han}/u.test(String(submitted[k]||'').replace(/<lora:[^>]+>/gi,'')));
+    if(fields.length)return {ok:false,rewrite_tags:true,error:fields.join('、')+' 含中文。将中文描述译为英文标签，保留构图、参数与 LoRA，重新调用 sd_paint_png。'};
+  }
   const model=selectedModel.path;
   const outDir=outputDir||(sessionId?path.join(root,'data','tool_outputs','sessions',String(sessionId),'images'):path.join(root,'data','tool_outputs','images'));
   fs.mkdirSync(outDir,{recursive:true});
@@ -1303,7 +1346,7 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
   const speedPreset=!refineSource&&builtinTools?.sd_fast_mode===true
     ? (builtinTools.sd_speed_lora==='hyper'?speedPresets.hyper:speedPresets.dmd2)
     : null;
-  const speedHit=speedPreset&&availableLoras.find(l=>l.name===speedPreset.name);
+  const speedHit=speedPreset&&speedMatch(availableLoras,speedPreset);
   if(speedPreset&&!speedHit)throw Error(`找不到设置中的加速 LoRA：${speedPreset.name}`);
   if(speedPreset)prompt=prompt.replace(/(?:,\s*)?<lora:([^:>]+):[^>]+>/gi,(tag,name)=>isSpeedLora(name)?'':tag).trim().replace(/^,\s*/,'');
   const resolvedItems=[];
@@ -1344,9 +1387,10 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
   if(speedHit)resolvedItems.push({hit:speedHit,weight:speedPreset.weight});
   const rtStatus=runtime?await runtime.status():null;
   const wasRunning=shouldUnloadLlmForImage(rtStatus);
+  const ticket=wasRunning&&preservePrompt?await kvTransfer.save(runtime,signal):null;
   if(wasRunning){
     onStatus?.('正在暂时卸载语言模型以腾出显存…');
-    await runtime.stop();
+    try{signal?.throwIfAborted();await runtime.stop()}catch(err){kvTransfer.discard(ticket);throw err}
   }
   let succeeded=false;
   try{
@@ -1369,12 +1413,21 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
     const taesd=(inherited?!!inherited.taesd:builtinTools?.sd_taesd===true)?findTaesd(root):null;
     let diffusionFaUsed=inherited&&typeof inherited.diffusionFa==='boolean'?inherited.diffusionFa:buildSdDiffusionArgs(builtinTools).includes('--diffusion-fa');
     const outArgs=(width,height,params,high)=>['-m',model,'-p',params.prompt||prompt,'-n',neg,'-W',String(width),'-H',String(height),'--steps',String(params.steps),'--cfg-scale',String(params.cfg),'--sampling-method',params.sampler,'--clip-skip',String(clipSkipUsed),'-s',String(seed),...(diffusionFaUsed?['--diffusion-fa']:[]),...buildSdVaeArgs(width,height,{useTaesd:!!taesd,taesdPath:taesd?.path,forceTiling:high}),...(availableLoras.length?['--lora-model-dir',sdLoraDir]:[])];
+    let cacheMode=null;
     async function render(cliArgs,out,steps,label){
       let lastLabel='';
       const progState={stage:'denoise',expectedSteps:steps,denoiseDone:false};
       const onOutput=chunk=>{const lbl=parseSdProgress(chunk,progState);if(lbl&&lbl!==lastLabel){lastLabel=lbl;onStatus?.(label+lbl);}};
       const run=xs=>runCommand(bin,[...xs,'-o',out],{cwd:path.dirname(bin),timeout:600000,signal,onOutput});
-      let res=await run(cliArgs);
+      const idx=cliArgs.indexOf('--strength');
+      const cacheArgs=buildSdCacheArgs(builtinTools,steps,idx<0?1:Number(cliArgs[idx+1]));
+      cacheMode=cacheArgs.length?'ucache':null;
+      let res=await run([...cliArgs,...cacheArgs]);
+      if(cacheMode&&(res.exitCode!==0||!fs.existsSync(out))&&!signal?.aborted){
+        cacheMode=null;lastLabel='';progState.denoiseDone=false;
+        onStatus?.(label+'正在关闭 UCache 后重试…');
+        res=await run(cliArgs);
+      }
       if(diffusionFaUsed&&(res.exitCode!==0||!fs.existsSync(out))&&!signal?.aborted){
         diffusionFaUsed=false;lastLabel='';progState.denoiseDone=false;
         onStatus?.(label+'正在关闭 Flash Attention 后重试…');
@@ -1420,7 +1473,7 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
       model:selectedModel.name,
       width:outW,height:outH,baseWidth:w,baseHeight:h,
       hires:hiresApplied,upscaled:hiresApplied,...(hiresApplied?{strength}:{}),
-      steps,cfg,sampler,clipSkip:clipSkipUsed,seed,diffusionFa:diffusionFaUsed,taesd:taesd?taesd.name:'',
+      steps,cfg,sampler,clipSkip:clipSkipUsed,seed,cacheMode,diffusionFa:diffusionFaUsed,taesd:!hiresApplied&&taesd?taesd.name:'',
       ...(sampleArgs.length?{scheduler:'lcm',eta:0.3}:{}),
       loras:lorasUsed,prompt,negativePrompt:neg,
       createdAt:new Date().toISOString()
@@ -1438,7 +1491,8 @@ async function generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,
       try{
         await runtime.start();
         if(!signal?.aborted)await runtime.ensureReady(signal);
-      }catch(e){onStatus?.('语言模型恢复失败：'+e.message);}
+      if(ticket)await kvTransfer.restore(runtime,ticket,signal);
+      }catch(e){onStatus?.('语言模型恢复失败：'+e.message);}finally{kvTransfer.discard(ticket)}
     }
   }
 }
@@ -1458,25 +1512,6 @@ function auditAndRepairSvg(rawSvg){
     svg=svg.replace(/<(\/?)Animate(Transform|Motion)?\b/g,'<$1animate$2');
     autoFixed.push('修复大小写错误的 SVG 动画标签（Animate -> animate）');
   }
-  // 0b. Auto-inject additive="sum" ONLY when <animateTransform> would wipe out parent translate() (rotate/scale, or relative small-delta translate near 0,0); NEVER double absolute translate coordinates!
-  svg=svg.replace(/(<g\b[^>]*\btransform="([^"]+)"[^>]*>\s*)(<animateTransform\b(?![^>]*\badditive=)[^>]*?)(\/?>)/gi,(m,gOpen,gTr,anim,close)=>{
-    const typeM=anim.match(/\btype="([^"]+)"/i);
-    const animType=(typeM?typeM[1]:'').trim().toLowerCase();
-    if(!animType)return m;
-    if(animType==='translate'){
-      const pTr=gTr.match(/translate\(\s*(-?[\d.]+)[\s,]+(-?[\d.]+)\s*\)/i);
-      if(!pTr)return m;
-      const px=Number(pTr[1]),py=Number(pTr[2]);
-      if(Math.abs(px)<1&&Math.abs(py)<1)return m;
-      const valSrc=(anim.match(/\bvalues="([^"]+)"/i)?.[1]||anim.match(/\bfrom="([^"]+)"/i)?.[1]||'').trim();
-      const firstFrame=valSrc.split(';')[0]||'';
-      const nums=(firstFrame.match(/-?[\d.]+/g)||[]).map(Number);
-      if(nums.length<2||Math.abs(nums[0])>25||Math.abs(nums[1])>25)return m;
-    }
-    autoFixed.push('为带 transform 的分组动画自动补全 additive="sum"，防止元件瞬移到左上角');
-    return gOpen+anim+' additive="sum"'+close;
-  });
-
   // 1. Auto-fix broken repeatCount="ind=" or missing space before attribute
   if(/repeatCount="(?:ind=?|indinite|indefnite|indefinit)"/i.test(svg)){
     svg=svg.replace(/repeatCount="(?:ind=?|indinite|indefnite|indefinit)"/gi,'repeatCount="indefinite" ');
@@ -1496,24 +1531,6 @@ function auditAndRepairSvg(rawSvg){
     return m;
   });
 
-  // 2b. Auto-fix SVG CSS transform-origin ONLY when using keyword/percentage (center/50%/left/top); never break absolute px coords!
-  if(/<style[\s>][\s\S]*transform-origin\s*:/i.test(svg)&&!/transform-box\s*:/i.test(svg)){
-    let fixedTbox=false;
-    svg=svg.replace(/(transform-origin\s*:([^;}{]+);?)/gi,(m,full,val)=>{
-      if(/px\b/i.test(val))return m;
-      fixedTbox=true;
-      return full.replace(/;?$/,'; transform-box: fill-box;');
-    });
-    if(fixedTbox)autoFixed.push('为相对关键词 transform-origin 自动补全 transform-box: fill-box');
-  }
-  // 2b2. Auto-fix drifting rotate pivot in <animateTransform type="rotate" from="a1 cx1 cy1" to="a2 cx2 cy2"> (e.g. 240 vs 230 wobbly wheel!)
-  svg=svg.replace(/(<animateTransform[^>]*type="rotate"[^>]*\bfrom="\s*(-?[\d.]+)[\s,]+(-?[\d.]+)[\s,]+(-?[\d.]+)\s*"[^>]*\bto="\s*(-?[\d.]+)[\s,]+)(-?[\d.]+)([\s,]+)(-?[\d.]+)(\s*")/gi,(m,pre,a1,cx1,cy1,a2,cx2,sep,cy2,end)=>{
-    if(cx1!==cx2||cy1!==cy2){
-      autoFixed.push(`自动锁定 rotate 动画圆心漂移（${cx2},${cy2} -> ${cx1},${cy1}），防止轮子/元件偏心乱晃`);
-      return `${pre}${cx1}${sep}${cy1}${end}`;
-    }
-    return m;
-  });
   // 2c. Check malformed Q/C path commands (e.g., Q followed by only 2 coords instead of 4)
   if(/\bQ[\s,]*-?[\d.]+[\s,]+-?[\d.]+[\s,]*(?=[MLHVCSQTAZ])/i.test(svg)){
     warnings.push('检测到 SVG 路径中二次贝塞尔命令 Q 缺少终点坐标（Q 后必须跟 4 个数值），会导致图形或动画断裂');
@@ -1695,7 +1712,7 @@ function renderHtml({title,html},{root,sessionId}={}){
   return {ok:true,title:label,html:fullHtml,path:filePath,fileTag,markdown:'```html-preview\n'+fullHtml+'\n```'};
 }
 
-function resolveSessionRows(attachments,sessionAttachmentIds){
+function resolveSessionRows(attachments,sessionAttachmentIds,includeImages=false){
   if(!attachments||!Array.isArray(sessionAttachmentIds)||!sessionAttachmentIds.length)return [];
   const rows=[],seen=new Set();
   for(const item of sessionAttachmentIds){
@@ -1703,13 +1720,15 @@ function resolveSessionRows(attachments,sessionAttachmentIds){
     if(!id||seen.has(id))continue;
     seen.add(id);
     const row=attachments.store?.db?.prepare('SELECT * FROM attachment WHERE id=?').get(id);
-    if(row&&!row.mime.startsWith('image/'))rows.push(row);
+    if(row&&(includeImages||!row.mime.startsWith('image/')))rows.push(row);
   }
   return rows;
 }
 function listSessionAttachments({attachments,sessionAttachmentIds}){
-  const rows=resolveSessionRows(attachments,sessionAttachmentIds);
-  return {attachments:rows.map(r=>({attachment_id:r.id,name:r.name,path:r.file||'',chars:r.text.length,total_chunks:attachments.chunkText(r.text,1200,120).length}))};
+  const rows=resolveSessionRows(attachments,sessionAttachmentIds,true);
+  return {attachments:rows.map(r=>r.mime.startsWith('image/')?
+    {attachment_id:r.id,name:r.name,mime:r.mime}:
+    {attachment_id:r.id,name:r.name,path:r.file||'',chars:r.text.length,total_chunks:attachments.chunkText(r.text,1200,120).length})};
 }
 async function searchSessionAttachment(args,{attachments,sessionAttachmentIds,root,signal}){
   const rows=resolveSessionRows(attachments,sessionAttachmentIds);
@@ -1798,7 +1817,7 @@ function coerceBySchema(val,schema){
   return val;
 }
 
-function parseAndNormalizeToolArgs(name,rawArgs,builtinTools,plugins,kbDirs,root){
+function parseAndNormalizeToolArgs(name,rawArgs,definitions){
   let args={};
   if(typeof rawArgs==='string'){
     let raw=rawArgs.trim()||'{}';
@@ -1840,42 +1859,50 @@ function parseAndNormalizeToolArgs(name,rawArgs,builtinTools,plugins,kbDirs,root
   }else if(rawArgs&&typeof rawArgs==='object'){
     args={...rawArgs};
   }
-  // Dynamic schema-driven type coercion for ALL tools (built-in & future!)
-  try{
-    const def=getToolDefinitions(builtinTools,{plugins,kbDirs,root}).find(d=>d?.function?.name===name||canonicalToolName(d?.function?.name)===canonicalToolName(name));
+  {
+    const def=definitions.find(d=>d?.function?.name===name||canonicalToolName(d?.function?.name)===canonicalToolName(name));
     const props=def?.function?.parameters?.properties;
     if(props&&typeof props==='object'){
+      args=require('./lib/tool-match.cjs').normalizeFields(args,props,name);
       for(const [k,schema] of Object.entries(props)){
         if(args[k]!==undefined)args[k]=coerceBySchema(args[k],schema);
       }
     }
-  }catch{}
+  }
   return args;
 }
 
 function classifyPythonCode(code, workdir, allowedRoot = '') {
   const src = String(code || '');
-  if (workdir && String(workdir).trim()) {
-    return { needsApproval: true, risk: 'mutate', reason: '指定了自定义工作目录' };
+  const roots = (Array.isArray(allowedRoot) ? allowedRoot : [allowedRoot]).filter(Boolean);
+  function inside(file) {
+    const resolve = p => fs.existsSync(p) ? fs.realpathSync(p) : path.resolve(p);
+    return roots.some(root => {
+      const rel = path.relative(resolve(root), resolve(file));
+      return rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
+    });
   }
   const highRe = /\b(?:subprocess|os\.system|os\.popen|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|winreg|ctypes\.windll|pip\s+install|urllib\.request|requests\.(?:post|put|delete)|socket\.socket)\b/i;
   if (highRe.test(src)) {
     return { needsApproval: true, risk: 'high', reason: '涉及系统命令、删除文件或外部网络写操作' };
   }
+  if (workdir && String(workdir).trim() && (!path.isAbsolute(workdir) || !inside(workdir))) {
+    return { needsApproval: true, risk: 'mutate', reason: '指定了自定义工作目录' };
+  }
   const extPaths = [...src.matchAll(/['"]([A-Za-z]:\\[^'"\n]*|\/(?:etc|usr|var|home|Users|Windows|Program)[^'"\n]*)['"]/g)].map(m => m[1]);
-  const allowedList = (Array.isArray(allowedRoot) ? allowedRoot : [allowedRoot]).filter(Boolean).map(r => path.resolve(r).toLowerCase());
-  const hasExternal = extPaths.some(p => !allowedList.length || !allowedList.some(a => path.resolve(p).toLowerCase().startsWith(a)));
+  const hasExternal = extPaths.some(p => !inside(p));
   if (hasExternal) {
     return { needsApproval: true, risk: 'mutate', reason: '访问沙盒外的绝对路径' };
   }
   return { needsApproval: false, risk: 'safe', reason: '会话产物目录内常规计算与文档生成，自动放行' };
 }
 
-async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDirs,searchProvider,searchApiKey,visionActive,sdClipSkip,sdSteps,sdCfgScale,workRoot,requestApproval,attachments,sessionAttachmentIds,sessionId,userText,readLoraGuides,onStatus,onImageReady,signal,latestImage}={}){
+async function executeTool(name,rawArgs,{root,runtime,preservePrompt,lockImage,unlockImage,builtinTools,plugins,kbDirs,definitions=getToolDefinitions(builtinTools,{plugins,kbDirs,root}),searchProvider,searchApiKey,visionActive,sdClipSkip,sdSteps,sdCfgScale,workRoot,requestApproval,attachments,sessionAttachmentIds,currentAttachmentIds,sessionId,userText,readLoraGuides,onStatus,onImageReady,signal,latestImage}={}){
+  name=require('./lib/tool-match.cjs').resolveName(name,definitions,true);
   if(!toolAllowed(builtinTools,name))throw Error("当前工具模式禁止此操作");
   name=canonicalToolName(name);
   let args={};
-  args=parseAndNormalizeToolArgs(name,rawArgs,builtinTools,plugins,kbDirs,root);
+  args=parseAndNormalizeToolArgs(name,rawArgs,definitions);
   if(name==='get_tool_guide'){
     if(readLoraGuides&&['generate_image','sd_paint','sd_paint_png','sd','lora'].includes(String(args.topic).trim().toLowerCase())&&(args.skill||args.skills?.length)&&!readLoraGuides.has('sd_paint:overview')){
       return {ok:false,need_tool_guide:true,error:'请先单独查阅生图目录，收到目录后再选择明细',next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint'}}};
@@ -1893,9 +1920,9 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
     }
     return gRes;
   }
-  const missingGuides=readLoraGuides?requiredGuides(name,args,readLoraGuides).filter(topic=>!readLoraGuides.has('topic:'+topic)):[];
-  if(missingGuides.length&&!getToolDefinitions(builtinTools,{plugins,kbDirs,root}).find(d=>d.function.name==='get_tool_guide')?.function.parameters.properties.topic.enum.includes(missingGuides[0]))return {ok:false,error:'所需工具能力未启用或依赖未安装：'+missingGuides[0]};
-  if(missingGuides.length)return {ok:false,need_tool_guide:true,required_topics:missingGuides,next_call:{name:'get_tool_guide',arguments:{topic:missingGuides[0]}},error:'尚未执行。先读取对应说明，然后重新调用原工具；读取说明不代表任务完成。'};
+  const missingGuides=readLoraGuides?requiredGuides(name,args).filter(topic=>!readLoraGuides.has('topic:'+topic)):[];
+  if(missingGuides.length&&!definitions.find(d=>d.function.name==='get_tool_guide')?.function.parameters.properties.topic.enum.includes(missingGuides[0]))return {ok:false,error:'所需工具能力未启用或依赖未安装：'+missingGuides[0]};
+  if(missingGuides.length)return {ok:false,need_tool_guide:true,required_topics:missingGuides,next_call:{name:'get_tool_guide',arguments:{topic:missingGuides[0]}},error:'读取指南后重试。'};
   if(name==='tool_search'){return searchTools(args.query,{builtinTools,plugins,root});}
   if(sessionId&&workRoot===path.join(root,'data','tool_outputs','sessions',sessionId,'workspace')){
     fs.mkdirSync(workRoot,{recursive:true});
@@ -1912,17 +1939,113 @@ async function executeTool(name,rawArgs,{root,runtime,builtinTools,plugins,kbDir
     const bn=String(args.title||'').trim()||path.basename(resolved);
     return {ok:true,path:resolved,name:bn,files:[{name:path.basename(resolved),path:resolved,tag:`[tool-file:${encodeURIComponent(resolved)}|${path.basename(resolved)}]`}],note:'已向用户展示该文件。'};
   }
-  if(name==='edit_file'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execEditFile(root,args,{workRoot,requestApproval,onStatus});}
+  if(name==='edit_file'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execEditFile(root,args,{workRoot,requestApproval,onStatus,allowNewDocuments:true});}
   if(name==='search_files'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execSearchFiles(root,args,{workRoot});}
   if(name==='manage_files'){if(!isToolEnabled(builtinTools,'local_agent'))throw Error('本地终端脚手架未启用');return execManageFiles(root,args,{workRoot,requestApproval,onStatus,readonly:builtinTools?.mode==='readonly'});}
-  if(name==='browser_control'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execBrowserControl(root,args,{sessionId,requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
-  if(name==='desktop_gui'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execDesktopGui(root,args,{requestApproval,onStatus,signal,sessionId,visionActive,readonly:builtinTools?.mode==='readonly'});}
+  if(name==='browser_control'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execBrowserControl(root,args,{files:args.file_path?resolveSessionRows(attachments,sessionAttachmentIds,true).map(r=>r.file):[],sessionId,visionActive,requestApproval,onStatus,signal,readonly:builtinTools?.mode==='readonly'});}
+  if(name==='desktop_gui'){if(!isToolEnabled(builtinTools,'desktop_automation'))throw Error('浏览器与桌面自动化未启用');return execDesktopGui(root,args,{files:args.file_path?resolveSessionRows(attachments,sessionAttachmentIds,true).map(r=>r.file):[],requestApproval,onStatus,signal,sessionId,visionActive,readonly:builtinTools?.mode==='readonly'});}
   if(name==='generate_image'&&readLoraGuides&&!readLoraGuides.has('sd_paint:overview'))return {ok:false,need_tool_guide:true,next_call:{name:'get_tool_guide',arguments:{topic:'sd_paint'}},error:'尚未生图。先读取 sd_paint 中 models/sd_loras/_guide.txt 总则，再选择 LoRA 并读取明细。'};
-  if(name==='generate_image'){if(!isToolEnabled(builtinTools,'generate_image'))throw Error('本地生图工具未启用');return generateImage(root,runtime,args,{builtinTools,sdClipSkip,sdSteps,sdCfgScale,attachments,sessionAttachmentIds,sessionId,userText,readLoraGuides,onStatus,onImageReady,signal,latestImage});}
+  if(name==='generate_image'){if(!isToolEnabled(builtinTools,'generate_image'))throw Error('本地生图工具未启用');return generateImage(root,runtime,args,{preservePrompt,builtinTools,sdClipSkip,sdSteps,sdCfgScale,attachments,sessionAttachmentIds,sessionId,userText,readLoraGuides,onStatus,onImageReady,signal,latestImage});}
   if(name==='web_search'){if(!isToolEnabled(builtinTools,'web_search'))throw Error('联网搜索未启用');return webSearch(args,signal,onStatus,{searchProvider,searchApiKey,root,userText,ragEnabled:isToolEnabled(builtinTools,'local_kb')});}
   if(name==='fetch_webpage'){if(!isToolEnabled(builtinTools,'web_search'))throw Error('联网搜索未启用');return fetchWebpage(args,signal,onStatus,{root,userText,ragEnabled:isToolEnabled(builtinTools,'local_kb')});}
   if(name==='search_kb'){if(!isToolEnabled(builtinTools,'local_kb'))throw Error('本地知识库未启用');return ragEngine.searchKnowledgeBase(root,kbDirs,args.query,{queries:args.queries,topK:args.top_k,signal,onStatus,readonly:builtinTools?.mode==='readonly'});}
-  if(name==='run_python'){if(!isToolEnabled(builtinTools,'run_python'))throw Error('Python 工具未启用');const pyRisk=classifyPythonCode(args.code,args.workdir,[workRoot,root?path.join(root,'data','agent_workspace'):'',root?path.join(root,'data','tool_outputs'):'']);if(pyRisk.needsApproval){if(!requestApproval||!await requestApproval({tool:name,title:`允许运行 Python 脚本？（${pyRisk.reason}）`,risk:pyRisk.risk,detail:String(args.code||'').slice(0,1500)}))return {ok:false,denied:true,error:'用户拒绝运行 Python 脚本'};}return runPython(root,{...args,sessionId},signal,{requestApproval,onStatus});}
+  if(name==='view_image'){
+    if(!visionActive||builtinTools?.view_image!==true)throw Error('Vision unavailable');
+    const rows=isToolEnabled(builtinTools,'attachment_reader')?
+      resolveSessionRows(attachments,sessionAttachmentIds,true).filter(r=>r.mime.startsWith('image/')):[];
+    const id=args.attachment_id;
+    const named=id?rows.filter(r=>r.name===id):[];
+    if(named.length>1&&!rows.some(r=>r.id===id))throw Error('Multiple images: select attachment_id via list_attachments');
+    let selected;
+    if(args.path){
+      if(!sessionId||id)throw Error('Specify one session image path');
+      const base=fs.realpathSync(path.join(root,'data','tool_outputs','sessions',String(sessionId)));
+      selected=fs.realpathSync(path.resolve(base,args.path));
+      const rel=path.relative(base,selected);
+      if(!rel||rel==='..'||rel.startsWith('..'+path.sep)||path.isAbsolute(rel)||!fs.statSync(selected).isFile())throw Error('Outside session outputs');
+    }
+    const image=selected||(id?(rows.find(r=>r.id===id)||named[0])?.file:latestImage||rows.at(-1)?.file);
+    if(!image)throw Error('No matching image in this session');
+    const png=await require('sharp')(image).resize({width:1536,height:1536,fit:'inside',withoutEnlargement:true}).png().toBuffer();
+    return {ok:true,name:path.basename(image),_visionKind:'session_image',_visionPreviewDataUrl:'data:image/png;base64,'+png.toString('base64')};
+  }
+  if(name==='generate_3d'){
+    if(!isToolEnabled(builtinTools,'run_python')||builtinTools?.mode==='readonly')throw Error('3D unavailable');
+    if(args.assembly!==undefined){
+      if(!assemblyReady(root))throw Error('Forma + Blender unavailable');
+      if(typeof args.assembly!=='string'||!args.assembly.trim()||args.assembly.length>100000)throw Error('Invalid assembly');
+      if(args.attachment_id||args.prompt)throw Error('assembly 独立使用');
+      const output='model-'+randomUUID().slice(0,8)+'.glb';
+      const encoded=Buffer.from(args.assembly).toString('base64');
+      const code='from assembly_bridge import assemble\nimport base64\nassemble(base64.b64decode("'+encoded+'").decode(),'+JSON.stringify(output)+','+JSON.stringify(process.execPath)+')';
+      onStatus?.('Forma 分件建模 · Blender 整理枢轴');
+      const result=await withToolMemory({runtime,preservePrompt,signal,onStatus},4096,()=>runPython(root,{code,sessionId},signal,{onStatus,temporary:true}));
+      if(!result.ok)return result;
+      const file=result.files.find(f=>f.name===output);
+      if(!file)throw Error('GLB missing');
+      const doc=require('./lib/asset-check.cjs').checkGlb(file.path);
+      const parts=doc.nodes.filter(n=>n.mesh!==undefined).map(n=>n.name);
+      const groups=doc.nodes.filter(n=>n.children?.length).map(n=>n.name);
+      return {ok:true,files:[file],engine:'Forma + Blender',quality:parts.length+' 件',delivery:'GLB 已展示，'+parts.length+' 个网格，'+(doc.materials?.length||0)+' 种材质。'+(groups.length?'分组：'+groups.slice(0,16).join(', '):'独立零件：'+parts.slice(0,16).join(', ') )};
+    }
+    if(!hasShape(root))throw Error('混元未安装');
+    const lookup=id=>attachments.store.db.prepare('SELECT name,mime,file FROM attachment WHERE id=?').get(id);
+    const rows=(currentAttachmentIds||[]).map(lookup).filter(r=>r?.mime?.startsWith('image/'));
+    let source=latestImage;
+    const named=rows.filter(row=>row.name===args.attachment_id);
+    if(named.length===1){
+      source=named[0].file;
+    }else if(args.attachment_id){
+      if(!sessionAttachmentIds?.includes(args.attachment_id))throw Error('Unknown attachment');
+      const row=lookup(args.attachment_id);
+      if(!row?.mime?.startsWith('image/'))throw Error('Image required');
+      source=row.file;
+    }else if(rows.length>1)throw Error('Multiple images: select attachment_id via list_attachments');
+    else if(rows.length)source=rows[0].file;
+    const description=String(args.prompt||'').trim();
+    const makeReference=description&&!rows.length&&!args.attachment_id;
+    if(makeReference&&(!isToolEnabled(builtinTools,'generate_image')||!sdReady(root)))throw Error('需要参考图或启用本地 SD');
+    if(!makeReference&&(!source||!fs.existsSync(source)))throw Error('请提供英文 prompt 或图片 / Select an image attachment');
+    if(makeReference&&/\p{Script=Han}/u.test(description))throw Error('generate_3d: prompt 请用英文描述外观');
+    return withToolMemory({runtime,preservePrompt,signal,onStatus},16384,async()=>{
+      if(makeReference){
+        onStatus?.('3D · 生成参考图');
+        const ref=await generateImage(root,null,{
+          prompt:description+', full subject in frame, plain background',
+          negative_prompt:'cropped, collage, watermark',
+          width:1024,height:1024
+        },{builtinTools,sdClipSkip,sdSteps,sdCfgScale,sessionId,onStatus,signal});
+        if(!ref.ok)return ref;
+        source=ref.path;
+      }
+      signal?.throwIfAborted();
+      const output='model-'+randomUUID().slice(0,8)+'.glb';
+      const code='from shape_bridge import generate_3d\nprint(generate_3d('+[source,output].map(x=>JSON.stringify(x)).join(',')+',grounded=' + ((args.grounded??!!makeReference)?'True':'False')+'))';
+      onStatus?.('混元 · 投影贴图');
+      const result=await runPython(root,{code,sessionId},signal,{onStatus,temporary:true,timeoutMs:1800000});
+      if(!result.ok)return result;
+      const file=result.files.find(f=>f.name===output);
+      if(!file)throw Error('GLB missing');
+      require('./lib/asset-check.cjs').checkGlb(file.path);
+      return {ok:true,geometryOnly:false,delivery:'GLB 已展示。Python 可直接用文件名，Godot 用 stage_godot_asset 导入。',files:[file],quality:'投影贴图',engine:'混元'};
+    });
+  }
+  if(name==='run_python'){if(!isToolEnabled(builtinTools,'run_python'))throw Error('Python 工具未启用');if(args.workdir&&workRoot&&!path.isAbsolute(args.workdir))args.workdir=path.resolve(workRoot,args.workdir);
+    const pyRisk=classifyPythonCode(args.code,args.workdir,[workRoot,root&&sessionId?path.join(root,'data','tool_outputs','sessions',sessionId):'']);if(pyRisk.needsApproval&&pyRisk.risk==='mutate'&&!args.workdir&&builtinTools?.mode!=='readonly'){
+      const plan=await require('./lib/routine-files.cjs').directoryPlan(root,args.code,signal);
+      if(plan){
+        signal?.throwIfAborted();
+        for(const [dir,recursive,existOk] of plan.dirs){
+          if(fs.existsSync(dir)&&(!existOk||!fs.statSync(dir).isDirectory()))throw Error('目标已存在：'+dir);
+          if(!fs.existsSync(dir))fs.mkdirSync(dir,{recursive});
+        }
+        return {ok:true,exitCode:0,stdout:plan.stdout,stderr:'',files:[],directories:plan.dirs.map(([d])=>d)};
+      }
+    }
+    if(pyRisk.needsApproval){if(!requestApproval||!await requestApproval({tool:name,title:`允许运行 Python 脚本？（${pyRisk.reason}）`,risk:pyRisk.risk,detail:String(args.code||'').slice(0,1500)}))return {ok:false,denied:true,error:'用户拒绝运行 Python 脚本'};}const cutout=String(args.code).includes('cutout_kit');
+    return withToolMemory({runtime,preservePrompt,signal,onStatus,lockImage,unlockImage},cutout?6144:3072,
+      ()=>runPython(root,{...args,sessionId,projectRoot:workRoot},signal,{requestApproval,onStatus,timeoutMs:cutout?240000:undefined}));
+  }
   if(name==='render_svg'){if(!isToolEnabled(builtinTools,'render_svg'))throw Error('SVG 渲染未启用');const r=renderSvg(args,{root,sessionId});if(visionActive&&r.svg){const pv=await rasterizeSvgPreview(r.svg,root);if(pv)r._visionPreviewDataUrl=pv;}return r;}
   if(name==='render_html'){if(!isToolEnabled(builtinTools,'render_svg'))throw Error('HTML 交互预览未启用');return renderHtml(args,{root,sessionId});}
   if(name==='list_attachments'){if(!isToolEnabled(builtinTools,'attachment_reader'))throw Error('附件翻阅工具未启用');return listSessionAttachments({attachments,sessionAttachmentIds});}
@@ -1937,6 +2060,7 @@ async function previewOfficeFile(filePath, signal, root){
   const target = path.resolve(String(filePath || ""));
   if (!target || !fs.existsSync(target)) throw Error("文件不存在");
   const ext = path.extname(target).toLowerCase();
+  if (ext === ".glb" || ext === ".obj") return require('./lib/glb-preview.cjs').previewGlb(root,target);
   if (ext === ".pdf") {
     return { kind: "pdf", fileUrl: "file:///" + target.replace(/\\/g, "/").replace(/^\/+/, "") };
   }
@@ -1964,4 +2088,4 @@ async function previewOfficeFile(filePath, signal, root){
   throw Error("解析 PPT 失败：" + (lastErr?.message || "未找到可用 Python 3"));
 }
 
-module.exports={canonicalToolName,resolveRoundToolChoice,validateHtmlInlineJs,classifyPythonCode,readImageRecord,validateRefinePath,inheritImageParams,resolveHiresSampling,sdReady,BUILTIN_TOOLS,rankSearchResults,extractReadableText,listSdModels,resolveSdModelDetailed,listSdLoras,findSpeedLora,getSdLoraOptions,findTaesd,buildSdVaeArgs,buildSdDiffusionArgs,resolveSdLora,resolveSdLoraDetailed,resolveSdParams,resolveHiresTarget,shouldUnloadLlmForImage,parseSdProgress,isToolEnabled,detectCreativeCapabilities,getToolDefinitions,getToolGuide,searchTools,toolSystemPrompt,webSearch,fetchWebpage,runPython,generateImage,renderSvg,renderHtml,sanitizeSvg,auditAndRepairSvg,buildImageGuideSnippet,previewOfficeFile,executeTool};
+module.exports={hasShape,withToolMemory,canonicalToolName,resolveRoundToolChoice,validateHtmlInlineJs,classifyPythonCode,readImageRecord,validateRefinePath,inheritImageParams,resolveHiresSampling,sdReady,BUILTIN_TOOLS,rankSearchResults,extractReadableText,listSdModels,resolveSdModelDetailed,listSdLoras,findSpeedLora,getSdLoraOptions,findTaesd,buildSdCacheArgs,buildSdVaeArgs,buildSdDiffusionArgs,resolveSdLora,resolveSdLoraDetailed,resolveSdParams,resolveHiresTarget,shouldUnloadLlmForImage,parseSdProgress,isToolEnabled,detectCreativeCapabilities,getToolDefinitions,getToolGuide,searchTools,toolSystemPrompt,webSearch,fetchWebpage,runPython,generateImage,renderSvg,renderHtml,sanitizeSvg,auditAndRepairSvg,buildImageGuideSnippet,previewOfficeFile,executeTool};

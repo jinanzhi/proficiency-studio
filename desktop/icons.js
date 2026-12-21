@@ -71,4 +71,4 @@ const iconPaths={
   "file-text":"<path d=\"M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z\"/><path d=\"M14 2v4a2 2 0 0 0 2 2h4\"/><path d=\"M10 9H8\"/><path d=\"M16 13H8\"/><path d=\"M16 17H8\"/>"
 };
 function icon(name,size=18){return `<svg class="svg-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${iconPaths[name]||iconPaths.circle}</svg>`;}
-const brandIcon='<img src="proficiency.svg" alt="" aria-hidden="true" draggable="false">';
+const brandIcon='<img src="icon.png" alt="" aria-hidden="true" draggable="false">';

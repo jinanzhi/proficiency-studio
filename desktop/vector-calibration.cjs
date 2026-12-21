@@ -32,13 +32,13 @@ function prepare(req,corpus,allowOne=false){
   return {prompts,styles,modes,lengthAxis:single||req.lengthAxis===true};
 }
 // Prefix caching is opt-in for the shared rewrite conversation only.
-async function answer(post,model,thinking,messages,authoring=false,neutralLimit=0,cachePrompt=false){
+async function answer(post,model,thinking,messages,authoring=false,neutralLimit=0){
   // Reserve extra room for reasoning on drafts and rewrites.
   const maxTokens=neutralLimit||(authoring||messages[0].role==='system'?(thinking?2560:2048):(thinking?1536:768));
   const data=await post('/v1/chat/completions',{messages,
     ...modeOptions(model,thinking,maxTokens),temperature:authoring?0.7:0.45,max_tokens:maxTokens,
     top_p:authoring?0.9:0.95,min_p:0.05,repeat_penalty:1,repeat_last_n:256,presence_penalty:0,
-    stream:false,cache_prompt:cachePrompt,seed:crypto.randomInt(0,0x7fffffff)});
+    stream:false,cache_prompt:false,seed:crypto.randomInt(0,0x7fffffff)});
   const choice=data.choices?.[0],m=choice?.message;
   const reason=m?.reasoning_content||m?.reasoning||'';
   // A separate, nonempty final channel confirms the reasoning phase has ended.
@@ -51,7 +51,8 @@ async function answer(post,model,thinking,messages,authoring=false,neutralLimit=
 }
 
 // Replay the original question only. Never train on the request to change formatting.
-async function encoded(post,model,thinking,question,message){
+const locks=require('./vector-locks.cjs');
+async function encoded(post,model,thinking,question,message,ranges=[]){
   const rendered=await post('/apply-template',{messages:[{role:'user',content:question},message],
     ...modeOptions(model,thinking),add_generation_prompt:false,continue_final_message:'content'});
   const text=rendered.prompt;
@@ -66,6 +67,23 @@ async function encoded(post,model,thinking,question,message){
   while(i<prefix.length&&prefix[i]===tokens[i])i++;
   // A tokenizer can combine the last separator and first answer bytes.
   if(!i||i>=tokens.length||prefix.length-i>4)fault(12);
+  if(ranges.length){
+    // Encode the entire answer for context. Negative IDs mark positions excluded from pooling.
+    const result=tokens.slice();
+    for(const [from,to] of locks.validate(message.content,ranges)){
+      const before=from?await tokenize(text.slice(0,start+from)):prefix;
+      const suffix=message.content.slice(to);
+      const after=suffix?(await post('/tokenize',{content:suffix,add_special:false,parse_special:true})).tokens:[];
+      let left=0,right=0;
+      while(left<before.length&&before[left]===tokens[left])left++;
+      while(right<after.length&&after.at(-1-right)===tokens.at(-1-right))right++;
+      // Exclude boundary tokens crossing into a locked region on either side.
+      if(left+right>=tokens.length)fault(14,'format');
+      for(let k=Math.max(left,i);k<tokens.length-right;k++)result[k]=-1-tokens[k];
+    }
+    if(!result.slice(i).some(v=>v>=0))fault(14,'format');
+    return [i,...result].join(' ');
+  }
   return [i,...tokens].join(' ');
 }
 
@@ -75,6 +93,29 @@ const instructions={
   ja:['指定された文体には言及せず、直接回答してください。','直前の回答を書き直してください。','長さは原文と同じにしてください。','書き直した本文だけを出力してください。'],
   en:['Answer directly without mentioning the requested style.','Rewrite your previous reply. ','Keep the length the same as the original. ','Return only the revised text.']
 };
+// Compare natural-language spans only. A technical term is not a second
+// language, and a language-neutral answer (e.g. a number) is inconclusive.
+function mainLanguages(text){
+  const prose=text.replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`|\[\[KEEP[^\]]*\]\]|https?:\/\/\S+|[\w.+-]+@[\w.-]+/giu,' ')
+    .replace(/\b[A-Za-z]\d*\b/g,' ');
+  const count=re=>(prose.match(re)||[]).length;
+  const words=prose.match(/\p{Script=Latin}+/gu)||[];
+  const han=count(/\p{Script=Han}/gu),kana=count(/[ぁ-んァ-ヶ]/gu);
+  const scores={
+    zh:kana?0:han,ja:kana?han+kana:0,ko:count(/\p{Script=Hangul}/gu),
+    latin:(han||kana?words.filter(w=>w!==w.toUpperCase()||w.length>5):words).length*1.5,
+    cyr:count(/\p{Script=Cyrillic}+/gu)*1.5,
+    arabic:count(/\p{Script=Arabic}+/gu)*1.5,
+    devanagari:count(/\p{Script=Devanagari}+/gu)*1.5,
+    thai:count(/\p{Script=Thai}/gu)
+  };
+  const max=Math.max(...Object.values(scores));
+  return Object.keys(scores).filter(k=>scores[k]>0&&scores[k]>=max*.65);
+}
+function checkLanguage(question,reply){
+  const expected=mainLanguages(question),actual=mainLanguages(reply);
+  if(expected.length&&actual.length&&!expected.some(k=>actual.includes(k)))fault(14,'language');
+}
 function questionLanguage(question){
   const lang=/[ぁ-んァ-ヶ]/u.test(question)?'ja':
     /[場線籌講關係這個體學麼門當對還裡]/u.test(question)?'tw':
@@ -82,20 +123,22 @@ function questionLanguage(question){
   return lang;
 }
 function directionPrompt(direction,question,original){
-  const [system,request]={
-    zh:['新内部状态：'+direction+'。\n请改写刚才的回复。仅注入新内部状态，其他长度语气格式等不变。禁止泄露或暴露新内部状态存在，禁止暴露改写要求，','直接输出改写。'],
-    tw:['新內部狀態：'+direction+'。\n請改寫剛才的回覆。僅注入新內部狀態，其他長度語氣格式等不變。禁止洩露或暴露新內部狀態存在，禁止暴露改寫要求，','直接輸出改寫。'],
-    en:['New internal state: '+direction+'.\nRewrite the previous reply. Apply only the new internal state, keeping length, tone, formatting and other features unchanged. Do not disclose or hint at the existence of the new internal state. Do not reveal the rewrite instructions.','Output only the rewrite.'],
-    ja:['新しい内部状態：'+direction+'。\n直前の回答を書き直してください。新しい内部状態だけを反映し、長さ、口調、形式などは変えないでください。新しい内部状態の存在を明かしたり、ほのめかしたりしないでください。書き直しの指示を明かさないでください。','書き直した回答だけを出力してください。']
+  const system={
+    zh:`新回复方向与要求：${direction}。
+用户提问后，请基于刚才的回复改写。仅改为新回复方向与要求，其他特征如专业口吻通俗程度长度格式等等不变。
+禁止泄露或复述内部新要求，禁止泄露改写命令，`,
+    tw:`新回覆方向與要求：${direction}。
+使用者提問後，請基於剛才的回覆改寫。僅改為新回覆方向與要求，其他特徵如專業口吻、通俗程度、長度、格式等不變。
+禁止洩露或複述內部新要求，禁止洩露改寫命令，`,
+    en:`New reply direction and requirements: ${direction}.
+When the user asks, rewrite the previous reply. Change only what the new requirements specify. Preserve professional tone, accessibility, length, formatting and all other features.
+Do not reveal or repeat the new internal requirements or reveal the rewrite instruction.`,
+    ja:`新しい回答の方向性と要件：${direction}。
+ユーザーが質問したら、直前の回答を基に書き直してください。新しい要件だけを反映し、専門的な語調、わかりやすさ、長さ、形式などは変えないでください。
+内部の新しい要件を開示または復唱せず、書き直しの指示も明かさないでください。`
   }[questionLanguage(question)];
-  return [{role:'system',content:system},{role:'user',content:question},{role:'assistant',content:original},{role:'user',content:request}];
-}
-// Reset at a language change or when the shared prefix no longer fits.
-function continueRewrite(history,current,thinking,limit){
-  if(!history||history[0].content!==current[0].content)return current;
-  const messages=history.concat(current.slice(1));
-  const budget=limit-(thinking?2560:2048)-256;
-  return messages.reduce((n,m)=>n+Buffer.byteLength(m.content)+32,0)<=budget?messages:current;
+  return [{role:'system',content:system},{role:'user',content:question},
+    {role:'assistant',content:original},{role:'user',content:question}];
 }
 function stylePrompt(style,question,original,lengthAxis){
   const [direct,rewrite,match,only]=instructions[questionLanguage(question)];
@@ -139,16 +182,19 @@ async function detectModes(io,model,collect){
       const message=await answer(io.post,model,thinking,[{role:'user',content:question}]);
       if(!collect)await encoded(io.post,model,thinking,question,message);
       modes.push(thinking);
-      if(collect)break;
+      // New jobs use one verified mode. Old dual-mode checkpoints keep their row order above.
+      break;
     }catch(e){
       if(![12,13,14].includes(e.stageCode))throw e;
     }
   }
   if(!modes.length)fault(17);
   io.commit?.('modes',modes);
+  if(!collect&&modes[0]===false)io.rememberDirect?.();
   return modes;
 }
 async function generateBaseline({prompts},model,io){
+  const reasons={};
   const samples=[];
   let skipped=0;
   const processQuestions=async()=>{
@@ -158,20 +204,25 @@ async function generateBaseline({prompts},model,io){
       let record=io.load(key);
       if(!record){
         for(let attempt=1;attempt<=3;attempt++){
-          io.progress({stage:'baseline',thinking,attempt,done:i,total:prompts.length,skipped});
+          io.progress({stage:'baseline',thinking,attempt,done:i,total:prompts.length,skipped,reasons:{...reasons}});
           try{
             const reply=await answer(io.post,model,thinking,[{role:'user',content:question}],true);
             if(reply.content.length>50000)fault(14,'length');
+            checkLanguage(question,reply.content);
             record={answer:reply.content};
             break;
           }catch(e){
             if(e.stageCode!==14)throw e;
-            if(attempt===3)record={skipped:true};
+            if(attempt===3)record={skipped:true,reason:e.reason};
           }
         }
         io.commit(key,record);
       }
-      if(record.skipped)skipped++;
+      if(record.skipped){
+        skipped++;
+        const reason=record.reason||'other';
+        reasons[reason]=(reasons[reason]||0)+1;
+      }
       else if(typeof record.answer==='string'&&record.answer.trim())samples.push({question,answer:record.answer});
       else fault(16);
     }
@@ -179,7 +230,7 @@ async function generateBaseline({prompts},model,io){
   if(prompts.every((_,i)=>io.load('q-'+i)))await processQuestions();
   else await io.server(0,processQuestions);
   if(!samples.length)fault(14);
-  io.progress({stage:'store',skipped,done:prompts.length,total:prompts.length});
+  io.progress({stage:'store',skipped,done:prompts.length,total:prompts.length,reasons:{...reasons}});
   return samples;
 }
 async function calibrate(plan,model,io){
@@ -191,21 +242,22 @@ async function calibrate(plan,model,io){
   let done=0,bytes=0,skipped=0,directFallbacks=0;
   let total=1;
   const step=(stage,item,offset=0)=>io.progress({stage,thinking:item?.thinking,attempt:item?.attempt,done:done+offset,total,skipped,directFallbacks,reasons:{...reasons}});
-  const record=async(item,content)=>{
+  const record=async(item,content,ranges)=>{
     // Never replay the style-conditioned reasoning or rewrite conversation.
     const msg={role:'assistant',content};
     if(item.thinking)msg.reasoning_content=item.neutral;
-    const line=await encoded(io.post,model,item.thinking,item.question,msg);
+    const line=await encoded(io.post,model,item.thinking,item.question,msg,ranges);
     bytes+=line.length;if(bytes>48*1024*1024)fault(15);
     return line;
   };
+  const cuts=plan.splitAts??(plan.splitAt?[plan.splitAt]:[]),boundaries=[];
   const rows=[];
-  let history=null;
-  const checked=async(thinking,task)=>{
-    const msg=await answer(io.post,model,thinking,task,!!collect,0,!!plan.originals);
-    if(/你的语气性格要求[：:]|请改写刚才的回复|直接给改写版。|直接回复，不需要提及“既然设定为这个风格”|原稿：/.test(msg.content)||
+  const checked=async(thinking,task,question)=>{
+    const msg=await answer(io.post,model,thinking,task,!!collect);
+    if(/新回复方向与要求：|禁止泄露改写命令|新回覆方向與要求：|New reply direction and requirements:|新しい回答の方向性と要件：|你的语气性格要求[：:]|请改写刚才的回复|直接给改写版。|直接回复，不需要提及“既然设定为这个风格”|原稿：/.test(msg.content)||
        Object.values(instructions).some(parts=>parts.some(s=>msg.content.includes(s.trim())))||
        styles.some(s=>s.length>=6&&msg.content.includes(s)))fault(14,'echo');
+    if(collect)checkLanguage(question,msg.content);
     return msg;
   };
   // Restore complete groups only. A partial draft is safe to generate again.
@@ -214,12 +266,17 @@ async function calibrate(plan,model,io){
     const value=io.load?.('q-'+i);
     return canRepair&&value?.skipped&&value.reason==='truncated'&&!value.neutralChecked?null:value;
   };
+  const directReplay=samples&&!collect&&!plan.originals;
+  const savedModes=plan.modes??io.load?.('modes');
+  const verified=savedModes??(directReplay?io.directMode?.():null);
+  const replay=!!directReplay&&verified?.length===1&&verified[0]===false;
   const base=async()=>{
-    const modes=plan.modes??await detectModes(io,model,collect);
+    const modes=plan.modes??(replay&&!savedModes?verified:null)??await detectModes(io,model,collect);
     const perQuestion=plan.originals?1:modes.length*2+Number(!collect&&modes.includes(true));
     total=prompts.length*(perQuestion+(collect?0:modes.length));
     io.progress({stage:'ready',captureMode:modes.length===2?'both':modes[0]?'thinking':'direct',thinking:undefined,done,total});
     for(const [index,question] of prompts.entries()){
+      if(index===cuts[boundaries.length])boundaries.push(rows.length/2);
       const key='q-'+index,cached=checkpoint(index);
       if(cached){
         if(cached.skipped){
@@ -240,16 +297,17 @@ async function calibrate(plan,model,io){
           let a,b;
           if(plan.originals){
             a={content:plan.originals[index]};
+            const ranges=plan.originalLocks?.[index];
+            const keep=ranges?.length?locks.template(a.content,ranges):null;
             for(let attempt=1;attempt<=3;attempt++){
               item.attempt=attempt;step('rewrite',item);
               try{
-                const turn=directionPrompt(styles[0],question,a.content);
-                const messages=continueRewrite(history,turn,thinking,io.contextSize||8192);
-                history=null;
-                b=await checked(thinking,messages);
+                const task=directionPrompt(styles[0],question,keep?keep.masked:a.content);
+                if(keep)task[0].content+='\n所有 [[KEEP…]] 标记必须按原顺序逐字保留一次，只改写其余文字。 Preserve each [[KEEP…]] placeholder verbatim exactly once in order.';
+                b=await checked(thinking,task,question);
+                if(keep)b=keep.restore(b.content);
                 const issue=pairReason(a.content,b.content,true);
                 if(issue)fault(14,issue);
-                history=messages.concat({role:'assistant',content:b.content});
                 break;
               }catch(e){if(e.stageCode!==14||attempt===3)throw e;}
             }
@@ -262,10 +320,10 @@ async function calibrate(plan,model,io){
               if(collect)item.attempt=attempt;
               try{
                 step('draft',item);
-                a=await checked(thinking,stylePrompt(styles[first],question));
+                a=await checked(thinking,stylePrompt(styles[first],question),question);
                 if(collect)done=index*perQuestion+1;else done++;
                 step('rewrite',item);
-                b=await checked(thinking,stylePrompt(styles[other],question,a.content,lengthAxis));
+                b=await checked(thinking,stylePrompt(styles[other],question,a.content,lengthAxis),question);
                 const reason=collect&&corpusReason(a.content,b.content,first,plan);
                 if(reason)fault(14,reason);
                 done++;
@@ -297,11 +355,19 @@ async function calibrate(plan,model,io){
             if(item.neutral.includes('你的语气性格要求'))fault(14,'echo');
             done++;
           }
-          const pair=[];
-          pair[first]=await record(item,a.content);
+          const pair=[],ranges=sample&&locks.shared(sample.answers);
+          pair[first]=await record(item,a.content,ranges?.[first]);
           if(sample)done++;
-          pair[other]=await record(item,b.content);
+          pair[other]=await record(item,b.content,ranges?.[other]);
           if(sample)done++;
+          // Keep full context, pool only the call prefix or final tokens.
+          if(sample?.focus)for(let side=0;side<2;side++){
+            const ids=pair[side].split(' ').map(Number),start=ids[0]+1;
+            for(let j=start;j<ids.length;j++){
+              if((sample.focus>0?j>=start+sample.focus:j<ids.length+sample.focus)&&ids[j]>=0)ids[j]=-1-ids[j];
+            }
+            if(ids.slice(start).some(x=>x>=0))pair[side]=ids.join(' ');
+          }
           buffer.push(...pair);
           group.push(item);
         }
@@ -325,13 +391,18 @@ async function calibrate(plan,model,io){
     }
   };
   if(prompts.every((_,i)=>checkpoint(i)))await base();
-  else await io.server(0,base);
+  else {
+    // Only a verified direct replay can safely use an adapted model's tokenizer.
+    if(replay&&!savedModes)io.commit?.('modes',[false]);
+    await io.server(0,base,replay);
+  }
   step('validate');
-  if(!items.length||(!plan.partialOK&&new Set(items.map(x=>x.first)).size!==2))fault(14);
+  if(boundaries.length!==cuts.length||boundaries.some((n,i)=>n<=(boundaries[i-1]||0)||n>=rows.length/2))fault(14);
+  if(!items.length||(!plan.splitAt&&!plan.partialOK&&new Set(items.map(x=>x.first)).size!==2))fault(14);
   if(collect){step('store');return items;}
   if(bytes>48*1024*1024)fault(15);
   step('extract');
-  await io.extract(rows,'final',n=>step('extract',null,n));
+  await io.extract(rows,'final',n=>step('extract',null,n),boundaries.length>1?boundaries.join(','):boundaries[0]||0);
 }
 async function port(){
   const s=net.createServer();
@@ -344,10 +415,21 @@ function runner(forge,p,dir,signal){
   const auth=crypto.randomBytes(32).toString('hex');
   let base='',headers={};
   const loaded=rt.child?rt.loadedBase:null;
+  const files=rt.resolveModelShardPaths?.(p.model)??[p.source];
+  const signature=JSON.stringify([bin,rt.config.gpuLayers,files.map(file=>{
+    const stat=fs.statSync(file,{throwIfNoEntry:false});
+    return [file,stat?.size,stat?.mtimeMs];
+  })]);
+  const canKeep=()=>{
+    if(!rt.resolveModelShardPaths||!files.length)return false;
+    const bytes=files.reduce((sum,file)=>sum+fs.statSync(file).size,0);
+    return require('node:os').freemem()>bytes*1.2+4*1024**3;
+  };
   let borrowed=null;
   const owns=()=>loaded&&rt.child===loaded.child&&rt.loadedBase===loaded;
   async function releaseBase(){
     signal.throwIfAborted();
+    await rt.releaseWorkshop?.();
     if(rt.child){
       if(!owns())fault(10);
       await rt.stop();
@@ -356,11 +438,12 @@ function runner(forge,p,dir,signal){
     borrowed=null;
     signal.throwIfAborted();
   }
-  async function readyBase(dead){
-    const deadline=Date.now()+300000;
+  async function readyBase(dead,limit=300000){
+    const deadline=Date.now()+limit;
     while(true){
       signal.throwIfAborted();
-      if(dead()||Date.now()>deadline)fault(10);
+      if(dead())fault(10);
+      if(Date.now()>deadline)fault(10,'timeout');
       const ready=await fetch(base+'/health',{redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(1500)])}).catch(()=>null);
       if(ready?.ok)break;
       await wait(350,undefined,{signal});
@@ -369,13 +452,13 @@ function runner(forge,p,dir,signal){
       signal:AbortSignal.any([signal,AbortSignal.timeout(10000)])});
     if(!props.ok)fault(12);
     const meta=await props.json();
-    const size=Number(meta.default_generation_settings?.n_ctx);
-    if(Number.isFinite(size)&&size>0)io.contextSize=size;
     if(!meta.chat_template||!inspect(p.source)?.hasChatTemplate||!meta.model_path||
        path.resolve(meta.model_path)!==path.resolve(p.source))fault(12);
     if(dead())fault(10);
   }
   const io={
+    directMode:()=>rt.verifiedDirect===signature?[false]:null,
+    rememberDirect:()=>{rt.verifiedDirect=signature;},
     progress:fields=>Object.assign(forge.state,fields),
     async post(route,body){
       signal.throwIfAborted();
@@ -385,66 +468,158 @@ function runner(forge,p,dir,signal){
       if(!res.ok){
         if(route==='/v1/chat/completions'&&[400,413,422].includes(res.status)){
           const detail=await res.text();
-          if(body.cache_prompt&&/context.{0,40}(length|size|exceed|overflow)|exceed.{0,40}context|n_ctx/i.test(detail))fault(14,'context');
+          if(/context.{0,40}(length|size|exceed|overflow)|exceed.{0,40}context|n_ctx/i.test(detail))fault(14,'context');
           if(/reasoning|thinking/i.test(detail))fault(13);
         }
         fault(route==='/apply-template'&&[400,422].includes(res.status)?12:11);
       }
       return res.json();
     },
-    async server(_,fn){
+    async server(_,fn,replay=false,retry=false){
       signal.throwIfAborted();
       io.progress({stage:'loading',thinking:undefined});
-      if(owns()&&loaded.reusable){
+      if(!retry&&owns()&&loaded.source===p.source&&(loaded.reusable||replay&&loaded.contextSize>=4096)){
+        io.progress({mount:'reuse'});
         borrowed=loaded;
         rt.warmup?.abort();
         base='http://127.0.0.1:'+loaded.port;
-        await readyBase(()=>!owns());
+        try{await readyBase(()=>!owns());}
+        catch(e){
+          if(signal.aborted||e.stageCode!==10||rt.child&&!owns())throw e;
+          borrowed=null;
+          return io.server(_,fn,replay,true);
+        }
         return fn();
       }
-      // The extractor requires exclusive access to the weights.
+      const cached=rt.workshopWorker;
+      if(!rt.child&&cached?.signature===signature&&!cached.closing){
+        clearTimeout(cached.timer);
+        base=cached.base;headers=cached.headers;
+        forge.child=cached.proc;
+        let started=false;
+        try{
+          await readyBase(()=>rt.workshopWorker!==cached,6000);
+          started=true;
+          io.progress({mount:'reuse'});
+          const result=await fn();
+          cached.park();
+          return result;
+        }catch(e){
+          await cached.close();
+          if(started||signal.aborted)throw e;
+          forge.child=null;
+          return await io.server(_,fn,replay);
+        }
+        finally{forge.child=null;}
+      }
       await releaseBase();
       headers={Authorization:'Bearer '+auth};
       const n=await port();base='http://127.0.0.1:'+n;
       const args=['-m',p.source,'--host','127.0.0.1','--port',String(n),'--api-key',auth,
         '--parallel','1','--jinja','--reasoning','auto','--reasoning-format','auto','--no-warmup','-c','8192',
-        '-ngl',String(rt.config.gpuLayers??99),'-ub','256','--cache-ram','0'];
+        '-ngl',String(retry?0:rt.config.gpuLayers??99),'-ub',retry?'128':'256','--cache-ram','0'];
       if(rt.hasLazyEmbeddingTable(p.model))args.push('--load-mode','none','--lazy-mode','on','-ot','(per_layer_token_embd|ple_ngram_embd)=CPU');
       const argv=await rt.launchArgs(bin,args);
       signal.throwIfAborted();
-      const proc=forge.child=forge.launch(bin,argv,{cwd:rt.root,env:rt.buildServerEnv(),windowsHide:true,stdio:'ignore'});
-      let dead=false;
-      const closed=new Promise(resolve=>{
-        proc.once('error',()=>{dead=true;});
-        proc.once('close',()=>{dead=true;resolve();});
+      const proc=forge.child=forge.launch(bin,argv,{cwd:rt.root,env:rt.buildServerEnv(),windowsHide:true,stdio:['ignore','ignore','pipe']});
+      let dead=false,reason,exitCode;
+      // Keep only the failure category, never prompts, authorization headers or engine output.
+      proc.stderr?.on('data',chunk=>{
+        if(/out.of.(?:device.)?memory|failed to allocate|allocation failed|bad_alloc/i.test(chunk))reason='memory';
+        if(/address already in use|failed to bind/i.test(chunk))reason='port';
       });
+      const closed=new Promise(resolve=>{
+        proc.once('error',e=>{reason=e.code;dead=true;});
+        proc.once('close',code=>{exitCode=code;dead=true;resolve();});
+      });
+      const worker={model:p.model,signature,proc,base,headers,
+        close(){
+          clearTimeout(worker.timer);
+          if(!worker.closing&&!dead)proc.kill();
+          worker.closing=true;
+          return closed;
+        },
+        park(){
+          if(dead||worker.closing)return;
+          rt.workshopWorker=worker;
+          worker.timer=setTimeout(()=>worker.close(),Math.min(10,rt.config.idleMinutes||10)*60000);
+          worker.timer.unref();
+        }
+      };
+      closed.then(()=>{if(rt.workshopWorker===worker)rt.workshopWorker=null;});
       try{
-        await readyBase(()=>dead);
-        await fn();
+        try{await readyBase(()=>dead);}
+        catch(e){
+          await worker.close();
+          signal.throwIfAborted();
+          if(e.stageCode!==10)throw e;
+          if(retry||['ENOENT','EACCES'].includes(reason)){
+            io.progress({startReason:reason||e.reason,exitCode});
+            throw e;
+          }
+          forge.child=null;
+          io.progress({mount:'retry'});
+          await wait(1200,undefined,{signal});
+          return await io.server(_,fn,replay,true);
+        }
+        const result=await fn();
+        if(rt.releaseWorkshop&&!signal.aborted)worker.park();
+        return result;
       }finally{
-        if(!dead)proc.kill();
-        await closed;forge.child=null;
+        if(rt.workshopWorker!==worker)await worker.close();
+        forge.child=null;
       }
     },
-    async extract(lines,kind,onProgress){
-      await releaseBase();
-      const proc=forge.child=forge.launch(forge.bin,[p.source,String(rt.config.gpuLayers??99),'--responses'],
+    async extract(lines,kind,onProgress,split=0,exclusive=false){
+      signal.throwIfAborted();
+      if(rt.child&&!owns())fault(10);
+      if(!exclusive&&(owns()||rt.workshopWorker?.signature===signature)&&canKeep()){
+        io.progress({mount:'keep'});
+      }else{
+        io.progress({mount:'exclusive'});
+        await releaseBase();
+      }
+      // Each line starts with the response offset. Prefill and locked tokens
+      // still cost a forward pass, even though they don't enter the mean.
+      const tokenTotal=lines.reduce((sum,line)=>sum+line.trim().split(/\s+/).length-1,0);
+      let tokenDone=0,startTime=0,firstBatch=0;
+      io.progress({stage:'extract',tokenTotal,tokenDone,pairTotal:lines.length/2,pairDone:0});
+      const mode='--responses';
+      const proc=forge.child=forge.launch(forge.bin,[p.source,String(rt.config.gpuLayers??99),mode,...(split?[String(split)]:[])],
         {cwd:dir,windowsHide:true,stdio:['pipe','pipe','ignore']});
       let tail='',count=0,failed=false;
       const closed=new Promise(resolve=>{
         proc.once('error',()=>{failed=true;});
         proc.stdin.on('error',()=>{failed=true;});
         proc.stdout.on('data',buf=>{
-          const parts=(tail+buf).split(/\r?\n/);tail=parts.pop().slice(-64);
-          for(const line of parts)if(/^PAIR \d+$/.test(line)){count=Number(line.slice(5));onProgress(count);}
+          const parts=(tail+buf).split(/\r?\n/);tail=parts.pop().slice(-262144);
+          for(const row of parts)if(/^TOKENS \d+$/.test(row)){
+            tokenDone+=Number(row.slice(7));
+            const now=performance.now();
+            if(!startTime){startTime=now;firstBatch=tokenDone;}
+            const elapsed=(now-startTime)/1000;
+            const eta=elapsed>=3&&tokenDone>firstBatch&&tokenDone<tokenTotal?
+              Math.ceil((tokenTotal-tokenDone)*elapsed/(tokenDone-firstBatch)):null;
+            io.progress({tokenDone,eta});
+          }
+          for(const row of parts)if(row.startsWith('LAYER ')){
+            const values=row.split(' ').slice(1).map(Number);
+            if(values.length===7&&values.every(Number.isFinite))(forge.state.layerStats??=[]).push(values);
+          }
+          for(const line of parts)if(/^PAIR \d+$/.test(line)){count=Number(line.slice(5));onProgress(count);io.progress({pairDone:count});}
         });
         proc.once('close',resolve);
       });
       proc.stdin.end(lines.join('\n')+'\n');
       const code=await closed;forge.child=null;
       signal.throwIfAborted();
-      if(code||failed||count!==lines.length/2)fault(code||7);
-      fs.renameSync(path.join(dir,'result.gguf'),path.join(dir,kind+'.gguf'));
+      // GPU allocations can still fail despite sufficient physical RAM.
+      if(!exclusive&&code===3&&!tokenDone&&forge.state.mount==='keep')
+        return io.extract(lines,kind,onProgress,split,true);
+      if(code||failed||tokenDone!==tokenTotal||count!==lines.length/2)fault(code||7);
+      io.progress({stage:'saving',eta:null});
+      const dest=path.join(dir,kind+'.gguf');
+      fs.renameSync(path.join(dir,'result.gguf'),dest);
     }
   };
   return io;

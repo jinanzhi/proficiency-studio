@@ -3,6 +3,7 @@ const path = require('node:path');
 const { spawn, execFileSync } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 
+const {ordinaryPath}=require('./lib/routine-files.cjs');
 const IGNORE_DIRS = new Set([
   'node_modules', '.git', '__pycache__', '.venv', 'venv', 'dist', 'build', '.cache',
   'models', 'loras', 'downloads', 'apps', 'vendor'
@@ -27,7 +28,7 @@ const HARD_BLOCKED_PATTERNS = [
 
 const READONLY_PREFIXES = [
   /^(dir|ls|pwd|whoami|hostname|echo|type|cat|head|tail|wc|findstr|rg|grep|where|which|sort|uniq|cut|tr)\b/i,
-  /^(get-childitem|gci|get-content|gc|get-location|gl|select-string|sls|select-object|select|test-path|measure-object)\b/i,
+  /^(get-itemproperty|get-psdrive|get-process|get-childitem|gci|get-content|gc|get-location|gl|select-string|sls|select-object|select|test-path|measure-object)\b/i,
   /^git\s+(status|log|diff|show|rev-parse|ls-files)\b/i,
   /^node\s+(-c|--check|-v|--version)\b/i,
   /^python3?\s+(--version|-V)\b/i
@@ -310,7 +311,7 @@ function checkSyntaxAfterEdit(resolved, content) {
   return '';
 }
 
-async function execEditFile(root, args, { workRoot, requestApproval, onStatus } = {}) {
+async function execEditFile(root, args, { workRoot, requestApproval, onStatus, allowNewDocuments=false } = {}) {
   const baseRoot = resolveWorkRoot(root, workRoot);
   let { resolved, inside } = resolveFileArgPath(baseRoot, args);
   let exists = fs.existsSync(resolved);
@@ -376,7 +377,9 @@ async function execEditFile(root, args, { workRoot, requestApproval, onStatus } 
     }
   }
 
-  if (typeof requestApproval === 'function' && !isInsideAgentSandbox(root, resolved)) {
+  const projectEdit=allowNewDocuments&&inside&&ordinaryPath(resolved,baseRoot)&&
+    ['.html','.htm','.css','.txt','.md','.csv','.obj','.svg','.xml','.glsl','.wgsl'].includes(path.extname(resolved).toLowerCase());
+  if (!projectEdit && typeof requestApproval === 'function' && !isInsideAgentSandbox(root, resolved)) {
     onStatus?.('等待你确认文件修改…');
     const approved = await requestApproval({
       tool: 'edit_file',
@@ -402,18 +405,21 @@ function execSearchFiles(root, args, { workRoot } = {}) {
   const queryLower = query.toLowerCase();
   const entries = [];
   const matches = [];
-  let scannedFiles = 0;
+  const namesOnly=args?.names_only===true;
+  let scannedFiles = 0,partial=false;
+  const limit=namesOnly?20000:800;
 
   const walk = (dir, depth = 0) => {
-    if (depth > 6 || scannedFiles > 800 || (query ? matches.length >= maxResults : entries.length >= maxResults)) return;
+    if (depth > 6 || scannedFiles >= limit || (query ? matches.length >= maxResults : entries.length >= maxResults)){partial=true;return;}
     let items;
-    try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch { partial=true;return; }
     for (const item of items) {
-      if (scannedFiles > 800 || (query ? matches.length >= maxResults : entries.length >= maxResults)) break;
-      if (IGNORE_DIRS.has(item.name)) continue;
+      if (scannedFiles >= limit || (query ? matches.length >= maxResults : entries.length >= maxResults)){partial=true;break;}
+      if (item.isSymbolicLink()||(!namesOnly&&IGNORE_DIRS.has(item.name))) continue;
       const full = path.join(dir, item.name);
       const rel = path.relative(resolved, full) || item.name;
       if (item.isDirectory()) {
+        if(query&&item.name.toLowerCase().includes(queryLower))matches.push({type:'dir',path:rel});
         if (!query) entries.push({ type: 'dir', path: rel });
         walk(full, depth + 1);
       } else {
@@ -422,10 +428,11 @@ function execSearchFiles(root, args, { workRoot } = {}) {
           entries.push({ type: 'file', file_id: registerFileHandle(full), path: rel });
           continue;
         }
-        if (rel.toLowerCase().includes(queryLower)) {
+        if (item.name.toLowerCase().includes(queryLower)) {
           matches.push({ file_id: registerFileHandle(full), path: rel, line: 0, snippet: '[文件名匹配]' });
           if (matches.length >= maxResults) break;
         }
+        if(namesOnly)continue;
         const ext = path.extname(item.name).toLowerCase();
         if (BINARY_EXTS.has(ext)) continue;
         try {
@@ -447,6 +454,7 @@ function execSearchFiles(root, args, { workRoot } = {}) {
 
   if (fs.statSync(resolved).isFile()) {
     if (!query) return { ok: true, root: resolved, entries: [{ type: 'file', path: path.basename(resolved) }] };
+    if(namesOnly)return {ok:true,root:resolved,query,matches:path.basename(resolved).toLowerCase().includes(queryLower)?[{path:path.basename(resolved),type:'file'}]:[]};
     const lines = fs.readFileSync(resolved, 'utf8').split(/\r?\n/);
     for (let i = 0; i < lines.length && matches.length < maxResults; i++) {
       if (lines[i].toLowerCase().includes(queryLower)) {
@@ -458,7 +466,7 @@ function execSearchFiles(root, args, { workRoot } = {}) {
 
   walk(resolved);
   return query
-    ? { ok: true, root: resolved, query, scanned_files: scannedFiles, matches }
+    ? { ok: true, root: resolved, query, scanned_files: scannedFiles, partial:partial||matches.length>=maxResults, matches }
     : { ok: true, root: resolved, scanned_files: scannedFiles, entries };
 }
 
@@ -502,23 +510,26 @@ function readCustomSkill(root, skillName) {
 const PROTECTED_PATH_RE = /^(?:[a-z]:\\?|[a-z]:\\(?:windows|program files|program files \(x86\)|programdata|system volume information|\$recycle\.bin)(?:\\.*)?|\/(?:|bin|sbin|etc|usr|lib|var|boot|sys|proc))$/i;
 
 function isProtectedSystemPath(targetPath) {
-  if (PROTECTED_PATH_RE.test(String(targetPath || ''))) return true;
+  if(String(targetPath).startsWith('/')&&PROTECTED_PATH_RE.test(path.posix.resolve(targetPath)))return true;
   const norm = path.resolve(String(targetPath || '')).replace(/[\\/]+$/, '') || path.sep;
   if (norm === path.sep || /^[a-z]:$/i.test(norm)) return true;
   return PROTECTED_PATH_RE.test(norm);
 }
 
 function sendToRecycleBin(root, targetPath) {
-
-  const trashDir = path.join(root || process.cwd(), 'data', 'agent_trash');
-  fs.mkdirSync(trashDir, { recursive: true });
-  const dest = path.join(trashDir, `${Date.now()}_${path.basename(targetPath)}`);
-  try {
-    fs.renameSync(targetPath, dest);
-  } catch {
-    fs.cpSync(targetPath, dest, { recursive: true });
-    fs.rmSync(targetPath, { recursive: true, force: true });
+  const trashDir=path.resolve(root||process.cwd(),'data','agent_trash');
+  if (process.platform === 'win32' && path.parse(trashDir).root.toLowerCase()!==path.parse(targetPath).root.toLowerCase()) {
+    const escaped = String(targetPath).replace(/'/g, "''");
+    const isDir = fs.statSync(targetPath).isDirectory();
+    const ps = isDir
+      ? `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory('${escaped}','OnlyErrorDialogs','SendToRecycleBin')`
+      : `Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('${escaped}','OnlyErrorDialogs','SendToRecycleBin')`;
+    execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { timeout: 15000, windowsHide: true, encoding: 'utf8' });
+    return { trashed_to: 'Windows Recycle Bin' };
   }
+  const dest = path.join(trashDir, require('node:crypto').randomUUID(),path.basename(targetPath));
+  fs.mkdirSync(path.dirname(dest),{recursive:true});
+  fs.renameSync(targetPath,dest);
   return { trashed_to: dest };
 }
 
@@ -614,20 +625,32 @@ async function execManageFiles(root, args = {}, { workRoot, requestApproval, onS
     mkdir: `允许新建 ${ops.length} 个目录？`,
     move: `允许移动/重命名 ${ops.length} 项文件？`,
     copy: `允许复制 ${ops.length} 项文件？`,
-    trash: `允许将 ${ops.length} 项移入回收站？`
+    trash: `允许将 ${ops.length} 项移入工作台回收目录 data/agent_trash（Windows 跨盘使用系统回收站）？`
   };
   const previewLines = ops.slice(0, 15).map((op, i) => op.dest ? `${i + 1}. ${op.src} -> ${op.dest}` : `${i + 1}. ${op.src}`);
   if (ops.length > 15) previewLines.push(`... 共 ${ops.length} 项`);
 
   const allInSandbox = ops.length > 0 && ops.every(op => isInsideAgentSandbox(root, op.src) && (!op.dest || isInsideAgentSandbox(root, op.dest)));
-  if (!allInSandbox) {
+  const projectFolders = action==='mkdir'&&!anyOutside&&fs.existsSync(baseRoot)&&ops.every(({src})=>{
+    let ancestor=src;
+    while(!fs.existsSync(ancestor)){
+      const parent=path.dirname(ancestor);
+      if(parent===ancestor)return false;
+      ancestor=parent;
+    }
+    return isInsideRoot(fs.realpathSync(baseRoot),fs.realpathSync(ancestor));
+  });
+  const routine=ops.length>0&&ops.every(({src,dest})=>
+    action==='mkdir'?ordinaryPath(src):
+    action==='copy'&&!args.overwrite&&ordinaryPath(src,baseRoot)&&ordinaryPath(dest,baseRoot)&&fs.lstatSync(src).isFile());
+  if (!allInSandbox&&!projectFolders&&!routine) {
     if (typeof requestApproval !== 'function') throw Error('该文件管理操作需要用户确认');
     onStatus?.('等待你确认文件管理操作…');
     const approved = await requestApproval({
       tool: 'manage_files',
       title: titleMap[action],
       risk,
-      detail: `动作：${action}${action === 'trash' ? '（移入回收站，可恢复）' : ''}\n${previewLines.join('\n')}`
+      detail: `动作：${action}${action === 'trash' ? '（移入工作台回收目录 data/agent_trash（Windows 跨盘使用系统回收站），可恢复）' : ''}\n${previewLines.join('\n')}`
     });
     if (!approved) return { ok: false, denied: true, error: '用户拒绝执行该文件管理操作' };
   }

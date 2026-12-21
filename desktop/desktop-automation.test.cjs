@@ -23,6 +23,9 @@ test('manage_files: stat is readonly, batch move/copy/trash work safely with app
   // 2. readonly rejects mutate
   await assert.rejects(() => execManageFiles(tmp, { action: 'mkdir', path: 'archive' }, { workRoot: work, readonly: true }), /只读模式/);
 
+  const created=await execManageFiles(tmp,{action:'mkdir',path:'nested/docs'},{workRoot:work});
+  assert.equal(created.ok,true);
+
   // 3. batch move asks approval once with mutate risk
   const approvals = [];
   const approve = async (req) => { approvals.push(req); return true; };
@@ -55,34 +58,65 @@ test('manage_files: blocks protected system roots', () => {
   assert.equal(isProtectedSystemPath('/usr'), true);
 });
 
-test('browser_control: risk classification flags publish/delete buttons and eval_js as high', () => {
+test('browser_control: risk depends on declared effects and execution scope', () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'prof-browser-'));
   const stateFile = path.join(tmp, 'state.json');
   fs.writeFileSync(stateFile, JSON.stringify({
     refs: {
+      b4: {kind:'input(text)',label:'编号'},
       b1: { kind: 'button', label: '存为草稿' },
       b2: { kind: 'button', label: '立即发布章节' },
       b3: { kind: 'button', label: '删除草稿' }
     }
   }), 'utf8');
 
+  const fill={action:'fill',ref:'b4',text:'test'};
+  assert.equal(classifyBrowserAction(fill,{stateFile}).needsApproval,false);
+  assert.equal(classifyBrowserAction({...fill,file_path:'a.txt'},{stateFile}).needsApproval,true);
+  assert.equal(classifyBrowserAction({...fill,cdp_url:'http://localhost:9222'},{stateFile}).needsApproval,true);
   assert.equal(classifyBrowserAction({ action: 'status' }, { stateFile }).needsApproval, false);
   assert.equal(classifyBrowserAction({ action: 'snapshot' }, { stateFile }).needsApproval, false);
   assert.equal(classifyBrowserAction({ action: 'click', ref: 'b1' }, { stateFile }).risk, 'mutate');
-  assert.equal(classifyBrowserAction({ action: 'click', ref: 'b2' }, { stateFile }).risk, 'high');
-  assert.equal(classifyBrowserAction({ action: 'click', ref: 'b3' }, { stateFile }).risk, 'high');
+  assert.equal(classifyBrowserAction({ action: 'click', ref: 'b2' }, { stateFile }).needsApproval, false);
+  assert.equal(classifyBrowserAction({ action: 'click', ref: 'b3',irreversible:true }, { stateFile }).risk, 'high');
   assert.equal(classifyBrowserAction({ action: 'eval_js', script: '1+1' }, { stateFile }).risk, 'high');
 
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('desktop_gui: risk classification flags dangerous hotkeys and destructive buttons', () => {
+test('desktop_gui: unbound hotkeys and irreversible actions require confirmation', () => {
+  const input={action:'type_control',window_title:'Example',control_name:'Notes',text:'Hello'};
+  assert.equal(classifyDesktopAction(input).needsApproval,false);
+  assert.equal(classifyDesktopAction({...input,clear:true}).needsApproval,false);
+  for(const extra of [{file_path:'x'}]){
+    assert.equal(classifyDesktopAction({...input,...extra}).needsApproval,true);
+  }
   assert.equal(classifyDesktopAction({ action: 'status' }).needsApproval, false);
   assert.equal(classifyDesktopAction({ action: 'list_windows' }).needsApproval, false);
   assert.equal(classifyDesktopAction({ action: 'screenshot' }).needsApproval, false);
-  assert.equal(classifyDesktopAction({ action: 'hotkey', keys: ['ctrl', 's'] }).risk, 'mutate');
+  assert.equal(classifyDesktopAction({ action: 'hotkey', keys: ['ctrl', 's'] }).risk, 'high');
   assert.equal(classifyDesktopAction({ action: 'hotkey', keys: ['alt', 'f4'] }).risk, 'high');
-  assert.equal(classifyDesktopAction({ action: 'click_control', control_name: '永久删除' }).risk, 'high');
+  assert.equal(classifyDesktopAction({ action: 'click_control', control_name: '永久删除',irreversible:true }).risk, 'high');
+});
+
+test('window pointer never falls back to real input when a frame is missing',async()=>{
+  const click={action:'click_xy',x:10,y:20,window_title:'Fixture'};
+  const denied=await execDesktopGui('.',click,{sessionId:'missing'});
+  assert.equal(denied.ok,false);
+  assert.match(denied.error,/screenshot/);
+  assert.equal(classifyDesktopAction({...click,foreground:true}).needsApproval,false);
+  assert.equal(classifyDesktopAction({...click,foreground:true,window_title:''}).needsApproval,true);
+  assert.equal(classifyDesktopAction({action:'move_xy'}).needsApproval,false);
+});
+test('background input still obeys readonly mode',async()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'readonly-input-'));
+  try{
+    await assert.rejects(()=>execDesktopGui(root,{action:'type_control',window_title:'App',control_name:'Edit',text:'x'},{readonly:true}),/只读/);
+    const dir=path.join(root,'data','tool_outputs');
+    fs.mkdirSync(dir,{recursive:true});
+    fs.writeFileSync(path.join(dir,'browser_last_snapshot.json'),JSON.stringify({refs:{b1:{label:'Query'}}}));
+    await assert.rejects(()=>execBrowserControl(root,{action:'fill',ref:'b1',text:'x'},{readonly:true}),/只读/);
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
 test('browser_kit.py & desktop_kit.py status execute cleanly via Python runtime', async () => {
@@ -132,4 +166,47 @@ test('validateHtmlInlineJs catches syntax errors like stray parenthesis', () => 
   assert.equal(validateHtmlInlineJs('<script>const x = [1,2]; x.splice(0, 1);</script>'), '');
   const err = validateHtmlInlineJs('<script>const x = [1,2]; x.splice(0, 1));</script>');
   assert.ok(err.length > 0);
+});
+test('shared interaction policy keeps regular controls automatic and readonly isolated',async()=>{
+ for(const args of [{action:'click',selector:'#preview'},{action:'press',key:'Enter'},{action:'fill',selector:'#query',text:'a'}]){
+   assert.equal(classifyBrowserAction(args).needsApproval,false);
+   await assert.rejects(()=>execBrowserControl('.',args,{readonly:true}),/只读/);
+ }
+ for(const args of [{action:'click_control',window_title:'App',control_name:'Preview'},{action:'focus_window',window_title:'App'}]){
+   assert.equal(classifyDesktopAction(args).needsApproval,false);
+   await assert.rejects(()=>execDesktopGui('.',args,{readonly:true}),/只读/);
+ }
+ for(const label of ['确认支付','永久删除','Publish']){
+   assert.equal(classifyDesktopAction({action:'click_control',control_name:label,window_title:'App',irreversible:true}).risk,'high');
+   assert.equal(classifyBrowserAction({action:'click',text:label,irreversible:true}).risk,'high');
+ }
+});
+test('ordinary upload is scoped to session artifacts and selected attachments',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'upload-scope-'));
+ t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+ const dir=path.join(root,'data','tool_outputs','sessions','a');
+ fs.mkdirSync(dir,{recursive:true});
+ const file_path=path.join(dir,'sample.txt');
+ fs.writeFileSync(file_path,'test');
+ const args={action:'upload',file_path};
+ for(const action of ['launch','open']){
+   const url=require('node:url').pathToFileURL(file_path).href+'?v=2#preview';
+   assert.equal(classifyBrowserAction({action,url},{root,sessionId:'a'}).needsApproval,false);
+   assert.equal(classifyBrowserAction({action,url},{root,sessionId:'b'}).needsApproval,true);
+   assert.equal(classifyBrowserAction({action,url:'file://host/share/a'},{root,sessionId:'a'}).needsApproval,true);
+ }
+ assert.equal(classifyBrowserAction(args,{root,sessionId:'a'}).needsApproval,false);
+ assert.equal(classifyBrowserAction(args,{root,sessionId:'b'}).needsApproval,true);
+ assert.equal(classifyBrowserAction(args,{files:[file_path]}).needsApproval,false);
+ assert.equal(classifyBrowserAction({...args,irreversible:true},{files:[file_path]}).needsApproval,true);
+ assert.equal(classifyDesktopAction({action:'hotkey',window_title:'Notes',keys:['ctrl','a']}).needsApproval,false);
+});
+
+test('page key events stay in the managed browser and missing keys do not submit',async()=>{
+ for(const key of ['Space','a','Shift+Tab','Control+a',' ']){
+  assert.equal(classifyBrowserAction({action:'press',key}).needsApproval,false);
+  await assert.rejects(()=>execBrowserControl('.',{action:'press',key},{readonly:true}),/只读/);
+ }
+ const missing=await execBrowserControl('.',{action:'press'},{requestApproval:()=>assert.fail()});
+ assert.match(missing.error,/key/);
 });

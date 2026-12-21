@@ -24,7 +24,7 @@ test('skill discovery routes to a declared topic and retrieves the actual guide'
  const guide=getToolDefinitions({local_agent:true},{root}).find(d=>d.function.name==='get_tool_guide');
  assert.ok(guide.function.parameters.properties.topic.enum.includes('local_skills'));
  assert.match(getToolGuide('local_skills',root,'fixture').content,/documented API/);
- assert.match(toolSystemPrompt({run_python:true,local_agent:true},root),/收到说明后再调用/);
+ assert.match(toolSystemPrompt({run_python:true,local_agent:true},root),/get_tool_guide\(topic\)/);
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 
@@ -37,7 +37,7 @@ test('guide failures cannot masquerade as loaded catalogs and multiple skills ar
  assert.equal(getToolGuide('local_skills',root,'missing').ok,false);
  assert.equal(getToolGuide('sd_paint',root,'missing-lora').ok,false);
  assert.deepEqual(getToolGuide('local_skills',root,'',['one','two']).guides.map(g=>g.skill),['one','two']);
- const catalog=getToolGuide('sd_paint',root);assert.equal(catalog.guide_kind,'catalog');assert.equal(catalog.next_call.arguments.topic,'sd_paint');
+ const catalog=getToolGuide('sd_paint',root);assert.equal(catalog.guide_kind,'catalog');assert.equal(catalog.next_call,undefined);assert.ok(catalog.workflow.some(x=>x.includes('按需')));
  }finally{fs.rmSync(root,{recursive:true,force:true});}
 });
 test('default style LoRA must supply its guide before inference side effects',async()=>{

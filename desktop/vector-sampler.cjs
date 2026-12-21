@@ -36,10 +36,60 @@ function shuffle(items,random){
   }
   return items;
 }
-function sample(lines,count,random=randomInt,previous=[]){
+// The index is measured on reply tokens, not on prompt text. Never apply it to
+// a changed answer. Each bit is one (layer, expert) position on the reference MoE.
+const coverage=require('./vector-coverage.json');
+const digest=text=>require('node:crypto').createHash('sha256').update(text).digest('hex');
+const masks=new Map();
+function mask(text,answers){
+  const key=digest(text),row=coverage.rows[key];
+  if(!row||answers&&(!answers.has(text)||digest(answers.get(text))!==row.answer))return null;
+  if(!masks.has(key)){
+    const b=Buffer.from(row.mask,'base64');
+    if(b.length*8!==coverage.layers*coverage.experts)return null;
+    masks.set(key,Uint32Array.from({length:b.length/4},(_,i)=>b.readUInt32LE(4*i)));
+  }
+  return masks.get(key);
+}
+function bitCount(v){
+  v-=v>>>1&0x55555555;
+  v=(v&0x33333333)+(v>>>2&0x33333333);
+  return ((v+(v>>>4)&0x0f0f0f0f)*0x01010101)>>>24;
+}
+function priority(lines,previous=[],answers){
+  const used=new Uint32Array(coverage.layers*coverage.experts/32),twice=new Uint32Array(used.length);
+  function add(m){
+    if(!m)return;
+    for(let i=0;i<m.length;i++){twice[i]|=used[i]&m[i];used[i]|=m[i];}
+  }
+  for(const q of previous)add(mask(q,answers));
+  const pool=lines.map(q=>({q,m:mask(q,answers)})),ordered=[];
+  if(!pool.some(x=>x.m))return lines.slice();
+  // Maximise new positions first, then the number seen in only one prior reply.
+  while(pool.length){
+    let best=-1,score=0;
+    for(let j=0;j<pool.length;j++){
+      const m=pool[j].m;
+      if(!m)continue;
+      let fresh=0,rare=0;
+      for(let k=0;k<m.length;k++){
+        fresh+=bitCount(m[k]&~used[k]);
+        rare+=bitCount(m[k]&used[k]&~twice[k]);
+      }
+      const gain=fresh*(coverage.layers*coverage.experts+1)+rare;
+      if(gain>score){best=j;score=gain;}
+    }
+    if(best<0)break;
+    const {q,m}=pool.splice(best,1)[0];
+    ordered.push(q);add(m);
+  }
+  return ordered.concat(pool.map(x=>x.q));
+}
+function sample(lines,count,random=randomInt,previous=[],answers){
   if(!Number.isInteger(count)||count<(previous.length?1:2)||count>lines.length)throw Error('Invalid preset size');
-  if(count===lines.length)return shuffle([...lines],random);
-  const prior=previous.map(describe),entries=shuffle(lines.map(describe),random);
+  if(count===lines.length)return priority(shuffle([...lines],random),previous,answers);
+  const draw=shuffle([...lines],random);
+  const prior=previous.map(describe),entries=(previous.length?priority(draw,previous,answers):draw).map(describe);
   const pools=shuffle(Object.keys(weights),random).map(topic=>({
     items:entries.filter(x=>x.topic===topic),target:weights[topic]*(count+prior.length)/100-prior.filter(x=>x.topic===topic).length,taken:0
   }));
@@ -75,6 +125,6 @@ function sample(lines,count,random=randomInt,previous=[]){
     take(pool,candidates.find(x=>x.language==='zh')||candidates[0]);
   }
   // Generation alternates positive-first and negative-first by index.
-  return shuffle(chosen,random);
+  return priority(shuffle(chosen,random),previous,answers);
 }
-module.exports={sample,describe};
+module.exports={sample,describe,priority};

@@ -55,7 +55,11 @@ const themePresets={
 };
 const presetAlias={'claude-dark':'claude-cream','studio-dark':'atelier-paper'};
 function resolvePresetId(id){return presetAlias[id]||id||'';}
-function getReasoningNames(){return [t('关闭'),t('轻量'),t('标准'),t('深入')];}
+function getReasoningNames(){
+  const levels=window.runtimeState?.models?.find(m=>m.name===modelName)?.efforts;
+  const labels={none:'关闭',off:'关闭',minimal:'极低',low:'轻量',medium:'标准',high:'深入',xhigh:'极高',max:'最高'};
+  if(levels)return levels.map(x=>t(labels[x]||x));
+  return [t('关闭'),t('轻量'),t('标准'),t('深入')];}
 function paintIcons(scope=document){scope.querySelectorAll('[data-icon]').forEach(el=>el.innerHTML=icon(el.dataset.icon));scope.querySelectorAll('[data-brand]').forEach(el=>el.innerHTML=brandIcon);}
 function mixHex(a,b,ratio){const aa=a.slice(1).match(/../g).map(n=>parseInt(n,16)),bb=b.slice(1).match(/../g).map(n=>parseInt(n,16));return '#'+aa.map((n,i)=>Math.round(n+(bb[i]-n)*ratio).toString(16).padStart(2,'0')).join('');}
 function accentInk(hex){
@@ -115,8 +119,7 @@ function controlHelp(key,hint='',disabled=false){
     sdCfgScale:['调高更贴合提示词。0 由模型决定。','Higher follows the prompt more closely. 0 is automatic.'],
     mtpDraftMax:['每次提前猜几个词。猜错多时调低。','How many tokens to predict ahead. Lower if guesses often miss.'],
     ubatchSize:['一次读入的提示词数量。内存紧张时调低。','Reduce the prompt processing batch to save memory.'],
-    vfModes:['选自动即可。只想改变直答或思考时的风格，可单独选一种。','Auto works for most models. Choose a single mode to sample just that style.'],
-    sd_taesd:['预览更快，细节可能少一些。','Faster decoding with slightly less detail.'],
+    sd_taesd:['加快直出，高清精修始终用完整 VAE。','Faster first pass. Refinement uses the full VAE.'],
     sd_diffusion_fa:['让显卡更省内存。遇到绘图异常时可关掉。','Saves GPU memory. Turn off if images look wrong.'],
     searchProvider:['内置搜索可直接用，其他服务需要对应的密钥。','Built-in search works immediately. Other providers need a key.'],
     runtimeLora:['权重越高，适配器的风格越明显。','Higher weight makes the adapter style stronger.'],
@@ -130,7 +133,7 @@ function controlHelp(key,hint='',disabled=false){
   };
   const note=notes[key]?tr(...notes[key]):'';
   const msg=[note,hint|| (disabled?tr('当前服务不可用','Unavailable for this provider'):'')].filter(Boolean).join(' ');
-  return msg?`<button type="button" class="setting-help" aria-label="${esc(msg)}" data-note="${esc(msg)}">!</button>`:'';
+  return msg?`<button type="button" class="setting-help" aria-label="${esc(msg)}" data-note="${esc(msg)}">i</button>`:'';
 }
 let helpBubble;
 function hideNote(){helpBubble?.remove();helpBubble=null;}
@@ -151,6 +154,20 @@ for(const event of ['mouseover','focusin','click'])document.addEventListener(eve
 for(const event of ['mouseout','focusout','scroll','close','keydown'])document.addEventListener(event,()=>{if(helpBubble)hideNote();},true);
 
 });
+function attachSettingHelp(anchor,button){
+  if(anchor.matches('label')){
+    let row=anchor.closest('.field-heading');
+    if(!row){
+      row=document.createElement('div');
+      row.className='field-heading';
+      anchor.before(row);
+      row.append(anchor);
+    }
+    row.append(button);
+  }else if(anchor.matches('h3,legend,.panel-head-row,.panel-heading,.item-title,.vf-files')){
+    anchor.append(button);
+  }else anchor.after(button);
+}
 function compactNotes(root){
   for(const el of root.querySelectorAll('.settings-muted:not([id]):is(p,div),.field small:not([id]),p.item-sub:not([id]),.tool-description,#kvHint,#softAcceptDescription,#mtpHint')){
     if(el.childElementCount||!el.textContent.trim()||el.closest('button'))continue;
@@ -158,10 +175,8 @@ function compactNotes(root){
     if(!anchor)continue;
     if(!el.noteButton){
       const button=document.createElement('button');
-      button.type='button';button.className='setting-help';button.textContent='!';
-      if(anchor.matches('h3,legend,.panel-head-row,.item-title'))anchor.append(button);
-      else if(anchor.matches('label,.vf-files'))(anchor.querySelector('label')||anchor).prepend(button);
-      else anchor.after(button);
+      button.type='button';button.className='setting-help';button.textContent='i';
+      attachSettingHelp(anchor,button);
       el.hidden=true;el.noteButton=button;
     }
     el.noteButton.dataset.note=el.textContent;
@@ -172,7 +187,9 @@ function compactNotes(root){
     if(!input||input.dataset.help)continue;
     input.dataset.help='1';
     const label=input.closest('.provider-row')?.querySelector('.item-title')||root.querySelector('label[for="'+key+'"]')||input.closest('label')||input.previousElementSibling;
-    label?.insertAdjacentHTML(label.matches('.panel-heading,.item-title')?'beforeend':'afterend',controlHelp(key));
+    const template=document.createElement('template');
+    template.innerHTML=controlHelp(key);
+    if(label&&template.content.firstElementChild)attachSettingHelp(label,template.content.firstElementChild);
   }
 }
 addEventListener('DOMContentLoaded',()=>{

@@ -5,6 +5,7 @@ Reads a JSON command from stdin (UTF-8) and outputs a single JSON object to stdo
 Uses compact numbered control trees (data-ai-ref="b1"...) so pure-text local models
 can operate web apps accurately without visual tokens or HTML bloat.
 """
+from automation_guard import check_target
 import json
 import os
 import shutil
@@ -39,6 +40,7 @@ SNAPSHOT_JS = r"""
 
   const clean = (s, maxLen = 70) => String(s || '').replace(/\s+/g, ' ').trim().slice(0, maxLen);
 
+  document.querySelectorAll('[data-ai-ref]').forEach(el=>el.removeAttribute('data-ai-ref'));
   const raw = Array.from(document.querySelectorAll(selector));
   const controls = [];
   let idx = 1;
@@ -52,7 +54,7 @@ SNAPSHOT_JS = r"""
     if (tag === 'input' && type === 'hidden') continue;
 
     const isEditable = el.isContentEditable || tag === 'textarea' || (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'file'].includes(type));
-    const label = clean(
+    const label = type === 'password' ? 'password' : clean(
       el.getAttribute('aria-label') ||
       el.getAttribute('placeholder') ||
       el.getAttribute('title') ||
@@ -71,7 +73,7 @@ SNAPSHOT_JS = r"""
     else if (tag === 'input') kind = type ? `input(${type})` : 'input(text)';
     else if (role) kind = role;
 
-    const val = (tag === 'input' || tag === 'textarea' || tag === 'select')
+    const val = type === 'password' ? '' : (tag === 'input' || tag === 'textarea' || tag === 'select')
       ? clean(el.value || '', 40)
       : (el.isContentEditable ? `${(el.innerText || '').trim().length} chars` : '');
 
@@ -89,6 +91,7 @@ SNAPSHOT_JS = r"""
     title: document.title || '',
     url: location.href || '',
     controls,
+    visual_content: !bodyText && !!document.querySelector("canvas,video,img"),
     text_excerpt: bodyText
   };
 }
@@ -134,10 +137,10 @@ def cdp_is_alive(cdp_url):
 def find_browser_exe():
     if sys.platform == "win32":
         candidates = [
-            os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), r"Microsoft\Edge\Application\msedge.exe"),
-            os.path.join(os.environ.get("PROGRAMFILES", ""), r"Microsoft\Edge\Application\msedge.exe"),
-            os.path.join(os.environ.get("PROGRAMFILES", ""), r"Google\Chrome\Application\chrome.exe"),
-            os.path.join(os.environ.get("PROGRAMFILES(X86)", ""), r"Google\Chrome\Application\chrome.exe"),
+            os.path.join(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), r"Microsoft\Edge\Application\msedge.exe"),
+            os.path.join(os.environ.get("PROGRAMFILES", r"C:\Program Files"), r"Microsoft\Edge\Application\msedge.exe"),
+            os.path.join(os.environ.get("PROGRAMFILES", r"C:\Program Files"), r"Google\Chrome\Application\chrome.exe"),
+            os.path.join(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"), r"Google\Chrome\Application\chrome.exe"),
             os.path.join(os.environ.get("LOCALAPPDATA", ""), r"Google\Chrome\Application\chrome.exe"),
         ]
         for p in candidates:
@@ -172,22 +175,36 @@ def launch_browser(cdp_url, profile_dir, start_url=""):
         f"--remote-debugging-port={port}",
         f"--user-data-dir={profile_dir}",
         "--disk-cache-size=67108864",
+        "--headless=new",
+        "--disable-sync",
+        "--disable-features=msImplicitSignin,msEdgeFirstRunExperience",
         "--no-first-run",
         "--no-default-browser-check",
     ]
     if start_url:
+        if not start_url.lower().startswith(("http://", "https://", "file://")):
+            return {"ok": False, "error": "Invalid browser URL"}
         cmd.append(start_url)
     kwargs = {"stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
     if sys.platform == "win32":
         kwargs["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
-    subprocess.Popen(cmd, **kwargs)
+    process = subprocess.Popen(cmd, **kwargs)
     for _ in range(32):
         time.sleep(0.25)
+        if process.poll() is not None:
+            return {"ok":False,"error":"专用浏览器启动失败，请检查配置目录占用。"}
+        if port == 0:
+            try:
+                with open(os.path.join(profile_dir,"DevToolsActivePort"),encoding="utf8") as f:
+                    number, endpoint = f.read().splitlines()[:2]
+                cdp_url = "http://127.0.0.1:" + str(int(number))
+            except (OSError, ValueError):
+                continue
         alive = cdp_is_alive(cdp_url)
-        if alive:
-            return {"ok": True, "launched": True, "exe": exe, "profile_dir": profile_dir, "cdp_url": cdp_url, "browser": alive.get("Browser", "")}
+        if alive and (port or alive.get("webSocketDebuggerUrl","").endswith(endpoint)):
+            return {"ok": True, "launched": True, "owner_ws": alive.get("webSocketDebuggerUrl"), "exe": exe, "profile_dir": profile_dir, "cdp_url": cdp_url, "browser": alive.get("Browser", "")}
     return {"ok": False, "error": f"已启动浏览器（{exe}），但在 8 秒内未检测到 CDP 端口 {port} 就绪。"}
 
 
@@ -195,12 +212,26 @@ def get_pages(browser):
     pages = []
     for ctx in browser.contexts:
         for p in ctx.pages:
-            pages.append(p)
+            if not p.url.startswith(("edge://","chrome://","chrome-extension://")):
+                pages.append(p)
     return pages
+
+
+def page_id(page):
+    session=page.context.new_cdp_session(page)
+    try:
+        return "target:"+session.send("Target.getTargetInfo")["targetInfo"]["targetId"]
+    finally:
+        session.detach()
 
 
 def pick_page(browser, tab_index=None):
     pages = get_pages(browser)
+    if str(tab_index).startswith("target:"):
+        for page in pages:
+            if page_id(page)==tab_index:
+                return page
+        raise ValueError("标签页已关闭，请重新打开网址")
     if not pages:
         ctx = browser.contexts[0] if browser.contexts else browser.new_context()
         return ctx.new_page()
@@ -237,6 +268,8 @@ def take_snapshot(page, state_file=""):
         "ok": True,
         "title": data.get("title", ""),
         "url": data.get("url", ""),
+        "visual_content": data.get("visual_content",False),
+        "target_id": page_id(page),
         "control_count": len(controls),
         "controls": "\n".join(compact_lines),
         "text_excerpt": data.get("text_excerpt", ""),
@@ -274,6 +307,20 @@ def main():
     profile_dir = str(payload.get("profile_dir") or "").strip()
     state_file = str(payload.get("state_file") or "").strip()
 
+    if payload.get("managed") and (cdp_is_alive(cdp_url) or {}).get("webSocketDebuggerUrl") != payload["owner_ws"]:
+        out({"ok":False,"disconnected":True,"error":"浏览器已关闭，请重新打开网页"})
+        return
+    if action == "dispose_owned":
+        alive = cdp_is_alive(cdp_url)
+        if not alive or not payload.get("owner_ws") or alive.get("webSocketDebuggerUrl") != payload["owner_ws"]:
+            out({"ok":False,"error":"Browser instance changed"})
+            return
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            browser=p.chromium.connect_over_cdp(payload["owner_ws"])
+            browser.new_browser_cdp_session().send("Browser.close")
+        out({"ok":True})
+        return
     if action == "launch":
         out(launch_browser(cdp_url, profile_dir or os.path.join(os.getcwd(), "browser_profile"), str(payload.get("url") or "")))
         return
@@ -313,7 +360,7 @@ def main():
 
     # Auto-check CDP before operations
     if not cdp_is_alive(cdp_url):
-        if action == "open" and profile_dir:
+        if action == "open" and profile_dir and not payload.get("managed"):
             res = launch_browser(cdp_url, profile_dir, "")
             if not res.get("ok"):
                 out(res)
@@ -347,11 +394,18 @@ def main():
                     if not target:
                         out({"ok": False, "error": "未找到匹配的标签页"})
                         return
-                    target.bring_to_front()
+                    if state_file:
+                        os.makedirs(os.path.dirname(state_file), exist_ok=True)
+                        with open(state_file + ".tab", "w") as handle:
+                            handle.write(page_id(target))
                     out(take_snapshot(target, state_file))
                     return
 
-                page = pick_page(browser, payload.get("tab_index"))
+                index = payload.get("tab_index")
+                if not payload.get("new_tab") and index is None and state_file and os.path.isfile(state_file + ".tab"):
+                    with open(state_file + ".tab") as handle:
+                        index = handle.read().strip() or None
+                page = pick_page(browser, index)
 
                 def watch_downloads(target):
                     if state_file:
@@ -369,14 +423,38 @@ def main():
                     if payload.get("new_tab"):
                         page = browser.contexts[0].new_page()
                         watch_downloads(page)
-                    page.bring_to_front()
+                        if state_file:
+                            os.makedirs(os.path.dirname(state_file), exist_ok=True)
+                            with open(state_file + ".tab", "w") as handle:
+                                handle.write(page_id(page))
                     page.goto(url, wait_until="domcontentloaded", timeout=30000)
                     page.wait_for_timeout(800)
                     out(take_snapshot(page, state_file))
                     return
 
+                if action == "screenshot":
+                    count=max(1,min(4,int(payload.get("frames",1))))
+                    if count==1:
+                        page.screenshot(path=payload["out_path"],timeout=12000)
+                        info=page.viewport_size or {}
+                    else:
+                        from PIL import Image as FrameImage
+                        from io import BytesIO
+                        from time import monotonic
+                        start=monotonic()
+                        times=[]
+                        sheet=FrameImage.new("RGB",(1280,480*((count+1)//2)))
+                        for i in range(count):
+                            if i:page.wait_for_timeout(320)
+                            times.append(round(1000*(monotonic()-start)))
+                            with FrameImage.open(BytesIO(page.screenshot(timeout=3000))) as frame:
+                                frame.thumbnail((640,480))
+                                sheet.paste(frame,(640*(i%2),480*(i//2)))
+                        sheet.save(payload["out_path"])
+                        info=dict(width=sheet.width,height=sheet.height,frame_ms=times)
+                    out({"ok":True,"path":payload["out_path"],"url":page.url,**info})
+                    return
                 if action == "snapshot":
-                    page.bring_to_front()
                     out(take_snapshot(page, state_file))
                     return
 
@@ -384,7 +462,6 @@ def main():
                     ref = str(payload.get("ref") or "").strip()
                     selector = str(payload.get("selector") or "").strip()
                     text = str(payload.get("text") or "").strip()
-                    page.bring_to_front()
                     if ref:
                         loc = page.locator(f'[data-ai-ref="{ref}"]').first
                     elif selector:
@@ -395,9 +472,18 @@ def main():
                         out({"ok": False, "error": "click 需要提供 ref（如 b3）、selector 或 text"})
                         return
                     loc.scroll_into_view_if_needed(timeout=5000)
+                    target=loc.evaluate('''el => {
+                        const t=el.closest('button,a,input,[role=button],[role=menuitem]')||el;
+                        return {label:t.getAttribute('aria-label')||t.innerText||t.title||t.type,
+                          critical:!!t.closest('[role=alertdialog]')||
+                          (!!t.form&&['submit','image'].includes(t.type)&&
+                           !!t.form.querySelector('input[type=password],[autocomplete^="cc-"]'))}
+                    }''')
+                    check_target(payload,page.url,target['label'],out,force=target['critical'])
                     loc.click(timeout=10000)
                     page.wait_for_timeout(700)
                     snap = take_snapshot(page, state_file)
+                    snap["verified"] = None
                     snap["clicked"] = ref or selector or text
                     out(snap)
                     return
@@ -409,10 +495,12 @@ def main():
                         out({"ok": False, "error": "fill 需要提供 ref（如 b2）或 selector"})
                         return
                     content, src_file = read_fill_content(payload)
-                    page.bring_to_front()
                     loc = page.locator(f'[data-ai-ref="{ref}"]').first if ref else page.locator(selector).first
                     loc.scroll_into_view_if_needed(timeout=5000)
                     tag_info = loc.evaluate("el => ({tag: el.tagName.toLowerCase(), ce: !!el.isContentEditable})")
+                    if payload.get("plain_input") and not loc.evaluate("el => el.tagName==='TEXTAREA'||(el.tagName==='INPUT'&&['text','search','number','tel','email','url'].includes(el.type))"):
+                        out({"ok":False,"error":"非普通输入框，请使用选择器并确认"})
+                        return
                     if tag_info.get("tag") in ("input", "textarea"):
                         loc.fill(content, timeout=15000)
                     else:
@@ -421,8 +509,11 @@ def main():
                             page.keyboard.press("Control+a")
                             page.keyboard.press("Backspace")
                         page.keyboard.insert_text(content)
+                    actual=loc.evaluate("el => el.isContentEditable ? el.innerText : el.value")
+                    verified=actual == content or (not payload.get("clear", True) and actual.endswith(content))
                     out({
-                        "ok": True,
+                        "ok": verified, "verified":verified,
+                        **({} if verified else {"error":"输入值回读不一致"}),
                         "filled": ref or selector,
                         "chars": len(content),
                         "from_file": src_file,
@@ -432,8 +523,17 @@ def main():
                     return
 
                 if action == "press":
-                    key = str(payload.get("key") or "Enter").strip()
-                    page.bring_to_front()
+                    key = payload.get("key")
+                    if not isinstance(key,str) or not key:
+                        out({"ok":False,"error":"press requires key"})
+                        return
+                    if payload.get("bound_input"):
+                        focused=page.evaluate('''() => {
+                          const e=document.activeElement;
+                          return {critical:!!e.closest('[role=alertdialog]')||!!e.form?.querySelector('input[type=password],[autocomplete^="cc-"]'),
+                                  label:e.getAttribute('aria-label')||e.name||e.id||e.tagName}
+                        }''')
+                        check_target(payload,page.url,key+' '+focused['label'],out,force=focused['critical'])
                     page.keyboard.press(key)
                     page.wait_for_timeout(500)
                     out({"ok": True, "pressed": key, "title": page.title(), "url": page.url})
@@ -443,7 +543,6 @@ def main():
                     direction = str(payload.get("direction") or "down").strip().lower()
                     amount = int(payload.get("amount") or 650)
                     delta = amount if direction == "down" else -amount
-                    page.bring_to_front()
                     page.mouse.wheel(0, delta)
                     page.wait_for_timeout(400)
                     out(take_snapshot(page, state_file))

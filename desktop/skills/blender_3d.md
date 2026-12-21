@@ -1,5 +1,7 @@
 # Blender 3D 建模、场景与动画速查（按需加载）
 
+复杂场景可用 bpy 导入 generate_3d 已导出的 GLB，按命名节点配置材质、约束和动画。保留各活动件的局部原点，导出新文件。
+
 通过 `run_python` 导入内置模块 `blender_bridge` 即可驱动本机 Blender（零额外依赖）：
 
 ```python
@@ -11,7 +13,7 @@ from blender_bridge import find_blender, is_live_ready, exec_live, get_scene_inf
 - **后台无头出图/出视频模式（默认最稳，无需开插件）**：用 `render_headless(bpy_code)` 启动 `blender --background --python`，把渲染好的 `.png` / `.mp4` / `.blend` 保存到当前目录 `.`（即 `os.path.abspath("render.png")`），`run_python` 结束后会自动在聊天里展示成品图或文件卡片。
 
 ## 2. 核显 / 32GB 内存渲染安全默认参数
-- **静帧与动画默认优先 EEVEE**（速度快 10 倍、不和本地大模型抢内存）：
+- **快速预览可用 EEVEE**：
   - Blender 4.2+ / 5.x 引擎名为 `'BLENDER_EEVEE_NEXT'`（若报错再回退 `'BLENDER_EEVEE'`）。
   - 采样数：`scene.eevee.taa_render_samples = 32`（预览 16，精修 64）。
 - **需要真实光追再用 Cycles CPU**：

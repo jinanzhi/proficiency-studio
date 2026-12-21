@@ -84,8 +84,40 @@ function parseSummary(raw,oldState){
   if(!raw.trim())throw Error('上下文压缩未返回摘要，原始消息已保留，请重试');
   return {summary:raw.trim(),state};
 }
+function inputAllowance(limit,maxTokens,toolTokens=0){
+  return limit-Math.min(maxTokens,Math.floor(limit*.4))-128-Math.max(0,Math.floor(Number(toolTokens)||0));
+}
+
+// Only change the in-flight copy. Preserve call IDs, recent results and guide evidence.
+function compactRound(messages,budget,guideIds,visionEnabled){
+  const cost=m=>estimate([m],{visionEnabled})+(m.tool_calls?estimateText(JSON.stringify(m.tool_calls)):0);
+  let excess=messages.reduce((n,m)=>n+cost(m),0)-budget;
+  if(excess<=0)return messages;
+  const out=messages.slice();
+  const last=messages.findLastIndex(m=>m.role==='assistant'&&m.tool_calls?.length);
+  for(let i=0;i<last&&excess>0;i++){
+    const m=messages[i];
+    if(m.role!=='tool'||guideIds.has(m.tool_call_id)||typeof m.content!=='string')continue;
+    const before=cost(m);
+    if(before<256)continue;
+    let value;
+    try{value=JSON.parse(m.content);}catch{}
+    if(value?.need_tool_guide||value?.need_lora_guide)continue;
+    const summary={truncated:true};
+    for(const key of ['ok','path','file_id','exitCode','error','url']){
+      if(value?.[key]!=null)summary[key]=value[key];
+    }
+    const keep=Math.max(160,Math.min(720,before-excess));
+    summary.preview=m.content.slice(0,Math.ceil(m.content.length*keep/before));
+    const next={...m,content:JSON.stringify(summary)};
+    const saved=before-cost(next);
+    if(saved>0){out[i]=next;excess-=saved;}
+  }
+  return out;
+}
+
 async function prepareContext({messages,system='',previous,limit,maxTokens,compress=true,complete,onSummary,onChunk,recall,tokenCounter,visionEnabled=false,toolTokens=0,onDebug}){
-  const safeToolTokens=Math.max(0,Math.floor(Number(toolTokens)||0));const reserve=Math.min(maxTokens,Math.floor(limit*.4)),input=limit-reserve-128-safeToolTokens;
+  const safeToolTokens=Math.max(0,Math.floor(Number(toolTokens)||0));const input=inputAllowance(limit,maxTokens,safeToolTokens);
   if(input<256)throw Error('上下文窗口太小，请增加上下文长度或减少最大生成长度');
   const counter=tokenCounter||createTokenCounter({visionEnabled});
   let remaining=cleanHistory(messages,{visionEnabled}),state={...emptyState(),...previous?.state},compressed=false;
@@ -153,4 +185,4 @@ async function prepareContext({messages,system='',previous,limit,maxTokens,compr
   if(onDebug)onDebug(debug);
   return {messages:flatten(),maxTokens:Math.max(128,Math.min(maxTokens,limit-totalTokens-128)),tokens:totalTokens,limit,compressed,debug,chunks,state};
 }
-module.exports={prepareContext,estimate,estimateText,createTokenCounter,cleanHistory,stripThink,extractKeywords,ANCHOR_FIELDS,emptyState};
+module.exports={inputAllowance,compactRound,prepareContext,estimate,estimateText,createTokenCounter,cleanHistory,stripThink,extractKeywords,ANCHOR_FIELDS,emptyState};

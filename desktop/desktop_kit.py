@@ -5,6 +5,7 @@ Priority 1: Windows UI Automation control tree (pywinauto) -> zero visual token 
 Priority 2: Visual screenshot + coordinate mouse/keyboard fallback (mss/PIL + pyautogui).
 Reads JSON payload from stdin and writes JSON result to stdout.
 """
+from automation_guard import check_target
 import json
 import os
 import subprocess
@@ -57,14 +58,66 @@ def find_uia_window(title_kw):
     desk = Desktop(backend="uia")
     wins = desk.windows()
     kw = str(title_kw or "").strip().lower()
+    matches=[]
     for w in wins:
         try:
             t = w.window_text() or ""
             if kw and kw in t.lower():
-                return w
+                matches.append(w)
         except Exception:
             continue
-    return None
+    exact=[w for w in matches if w.window_text().lower()==kw]
+    targets=exact or matches
+    return targets[0] if len(targets)==1 else None
+
+
+def window_mouse(win, payload, frame):
+    import win32gui as gui
+    root=win.handle
+    if payload.get("frame")!=frame:
+        raise ValueError("窗口或尺寸已变化，请重新截图")
+    def point(x,y):
+        x,y=int(x),int(y)
+        if not 0<=x<frame["width"] or not 0<=y<frame["height"]:
+            raise ValueError("坐标超出窗口")
+        return gui.ClientToScreen(root,(x,y))
+    start=point(payload["x"],payload["y"])
+    target=root
+    for _ in range(24):
+        child=gui.ChildWindowFromPointEx(target,gui.ScreenToClient(target,start),7)
+        if not child or child==target:
+            break
+        target=child
+    if payload.get("action") in ("click_xy","drag_xy"):
+        label = gui.GetWindowText(target) if target!=root and "button" in gui.GetClassName(target).lower() else ""
+        check_target(payload,root,label,out,force=gui.GetClassName(root)=="#32770" and bool(label))
+    if target!=root and not gui.IsChild(root,target):
+        raise ValueError("目标已变化")
+    def pack(p):
+        return (p[0]&65535)|((p[1]&65535)<<16)
+    def send(msg,keys,p):
+        gui.PostMessage(target,msg,keys,pack(gui.ScreenToClient(target,p)))
+    action=payload["action"]
+    end=point(payload["to_x"],payload["to_y"]) if action=="drag_xy" else start
+    before=gui.GetForegroundWindow()
+    if action=="scroll_xy":
+        steps=max(-50,min(50,int(payload.get("amount",-3))))
+        gui.PostMessage(target,0x20A,(steps*120&65535)<<16,pack(start))
+    else:
+        send(0x200,0,start)
+        if action!="move_xy":
+            down,flag={"left":(0x201,1),"right":(0x204,2),"middle":(0x207,16)}[payload.get("button","left")]
+            send(down,flag,start)
+            try:
+                if action=="drag_xy":
+                    for i in range(1,17):
+                        send(0x200,flag,tuple(round(a+(b-a)*i/16) for a,b in zip(start,end)))
+                        time.sleep(.012)
+            finally:
+                send(down+1,0,end)
+    time.sleep(.25)
+    return {"delivered":True,"verified":None,"pointer":gui.ScreenToClient(root,end),
+            "activated":before!=root and gui.GetForegroundWindow()==root}
 
 
 def main():
@@ -93,13 +146,59 @@ def main():
         })
         return
 
-    if action == "screenshot":
+    virtual=action in ("move_xy","click_xy","drag_xy","scroll_xy") and payload.get("foreground") is not True
+    if virtual and not payload.get("window_title"):
+        out({"ok":False,"error":"先截取目标窗口"})
+        return
+    if action == "screenshot" or virtual:
         out_path = str(payload.get("out_path") or "").strip()
         if not out_path:
             out({"ok": False, "error": "screenshot 缺少输出路径 out_path"})
             return
         os.makedirs(os.path.dirname(out_path), exist_ok=True)
         try:
+            if payload.get("window_title"):
+                from PIL import ImageGrab
+                win=find_uia_window(payload["window_title"])
+                if not win:
+                    out({"ok":False,"error":"未找到指定窗口"})
+                    return
+                import ctypes, win32gui, win32ui
+                from PIL import Image
+                hwnd=win.handle
+                import win32process
+                if win32gui.IsIconic(hwnd):
+                    raise ValueError("窗口已最小化，无法获得可靠画面")
+                # Match the drawing application's logical pixels, including mixed DPI.
+                user=ctypes.windll.user32
+                user.GetWindowDpiAwarenessContext.restype=ctypes.c_void_p
+                context=user.GetWindowDpiAwarenessContext(ctypes.c_void_p(hwnd))
+                if context:
+                    user.SetThreadDpiAwarenessContext(ctypes.c_void_p(context))
+                _,_,width,height=win32gui.GetClientRect(hwnd)
+                frame=dict(hwnd=hwnd,pid=win32process.GetWindowThreadProcessId(hwnd)[1],width=width,height=height)
+                info=window_mouse(win,payload,frame) if virtual else {}
+                dc=win32gui.GetDC(hwnd)
+                source=win32ui.CreateDCFromHandle(dc)
+                dest=source.CreateCompatibleDC()
+                bmp=win32ui.CreateBitmap()
+                try:
+                    bmp.CreateCompatibleBitmap(source,width,height)
+                    dest.SelectObject(bmp)
+                    if not ctypes.windll.user32.PrintWindow(hwnd,dest.GetSafeHdc(),3):
+                        raise RuntimeError("窗口不支持后台截图")
+                    img=Image.frombytes("RGB",(width,height),bmp.GetBitmapBits(True),"raw","BGRX")
+                finally:
+                    dest.DeleteDC()
+                    source.DeleteDC()
+                    win32gui.ReleaseDC(hwnd,dc)
+                    win32gui.DeleteObject(bmp.GetHandle())
+                if all(lo==hi for lo,hi in img.getextrema()):
+                    out({"ok":False,"error":"窗口仅返回纯色画面，请使用 inspect_window"})
+                    return
+                img.save(out_path)
+                out({"ok":True,"path":out_path,"width":img.width,"height":img.height,"frame":frame,**info})
+                return
             if has_mod("mss"):
                 import mss
                 with mss.mss() as sct:
@@ -122,7 +221,7 @@ def main():
             out({"ok": False, "error": "缺少截屏库（mss / pillow / pyautogui）。请运行 `pip install mss pillow pyautogui`。"})
             return
         except Exception as e:
-            out({"ok": False, "error": f"截屏失败：{e}"})
+            out({"ok": False, "error": f"窗口画面或操作失败：{e}",**locals().get("info",{})})
             return
 
     if action in ("list_windows", "focus_window", "inspect_window", "click_control", "type_control"):
@@ -168,9 +267,8 @@ def main():
                 return
 
             if action == "inspect_window":
-                allow_types = {"Button", "Edit", "Document", "MenuItem", "TabItem", "ListItem", "CheckBox", "ComboBox", "Hyperlink", "TreeItem"}
+                allow_types = {"Text", "Button", "Edit", "Document", "MenuItem", "TabItem", "ListItem", "CheckBox", "ComboBox", "Hyperlink", "TreeItem"}
                 controls = []
-                idx = 1
                 for ctrl in win.descendants():
                     if len(controls) >= 80:
                         break
@@ -181,8 +279,7 @@ def main():
                         name = (ctrl.window_text() or ctrl.element_info.name or "").strip().replace("\n", " ")[:60]
                         if not name and ctype not in ("Edit", "Document"):
                             continue
-                        controls.append(f'[w{idx}] {ctype} "{name or "(输入区)"}"')
-                        idx += 1
+                        controls.append(f'{ctype} "{name or "(输入区)"}"')
                     except Exception:
                         continue
                 out({"ok": True, "window": win.window_text(), "control_count": len(controls), "controls": "\n".join(controls)})
@@ -193,9 +290,7 @@ def main():
             if not target_name and not target_type:
                 out({"ok": False, "error": f"{action} 需要提供 control_name 或 control_type"})
                 return
-            win.set_focus()
-            time.sleep(0.15)
-            matched = None
+            matches = []
             for ctrl in win.descendants():
                 try:
                     ctype = ctrl.element_info.control_type or ""
@@ -204,14 +299,81 @@ def main():
                         continue
                     if target_name and target_name.lower() not in name.lower():
                         continue
-                    matched = ctrl
-                    break
+                    matches.append(ctrl)
                 except Exception:
                     continue
+            if len(matches)>1:
+                out({"ok":False,"error":"多个控件匹配，请指定唯一名称和类型"})
+                return
+            matched=matches[0] if matches else None
             if not matched:
                 out({"ok": False, "error": f"在窗口「{win.window_text()}」中未找到控件（name={target_name}, type={target_type}）"})
                 return
 
+            import win32gui
+            if action == "click_control":
+                check_target(payload,win.handle,matched.window_text() or matched.element_info.name or "",out,force=win32gui.GetClassName(win.handle)=="#32770")
+            hwnd=matched.handle
+            native=win32gui.GetClassName(hwnd).lower().split(".") if hwnd else []
+            if not matched.is_enabled():
+                out({"ok":False,"error":"控件不可用"})
+                return
+            # UIA providers can activate the window even without set_focus().
+            # Native text updates and push-button notifications need no keyboard input.
+            def send_background(target,msg,wparam,lparam):
+                import ctypes
+                from ctypes import wintypes
+                send=ctypes.windll.user32.SendMessageTimeoutW
+                send.argtypes=[wintypes.HWND,wintypes.UINT,wintypes.WPARAM,wintypes.LPARAM,wintypes.UINT,wintypes.UINT,ctypes.POINTER(ctypes.c_size_t)]
+                result=ctypes.c_size_t()
+                if not send(target,msg,wparam,lparam,2,2000,ctypes.byref(result)):
+                    raise RuntimeError("控件未响应")
+                return result.value
+
+            def interface(name):
+                try:
+                    return getattr(matched, name)
+                except Exception:
+                    return None
+            if action == "click_control" and not (payload.get("double_click") or payload.get("right_click")):
+                invoke = interface("iface_invoke")
+                push="button" in native and matched.element_info.control_type=="Button" and (win32gui.GetWindowLong(hwnd,-16)&15) in (0,1,11)
+                if push or invoke is not None:
+                    if push:
+                        send_background(win32gui.GetParent(hwnd),0x111,win32gui.GetDlgCtrlID(hwnd)&65535,hwnd)
+                    else:
+                        invoke.Invoke()
+                    time.sleep(0.25)
+                    try:
+                        labels=[c.window_text() for c in win.descendants(control_type="Text")][:16]
+                    except Exception:
+                        labels=[]
+                    out({"ok": True, "background": True if push else None, "clicked": target_name,"observed":labels})
+                    return
+            if action == "type_control":
+                if payload.get("plain_input") and (matched.element_info.control_type!="Edit" or matched.element_info.element.CurrentIsPassword or win.window_text().casefold()!=win_kw.casefold()):
+                    out({"ok":False,"error":"请指定完整窗口标题和普通编辑框"})
+                    return
+                value = interface("iface_value")
+                if value is not None and not value.CurrentIsReadOnly:
+                    content, src_file = read_text_payload(payload)
+                    expected = ("" if payload.get("clear") else value.CurrentValue) + content
+                    if "edit" in native:
+                        import ctypes
+                        buf=ctypes.create_unicode_buffer(expected)
+                        send_background(hwnd,0x000C,0,ctypes.addressof(buf))
+                    else:
+                        value.SetValue(expected)
+                    if value.CurrentValue != expected:
+                        out({"ok":False,"verified":False,"error":"输入回读不一致"})
+                        return
+                    out({"ok": True, "background": True if "edit" in native else None, "verified": True, "typed_chars": len(content), "from_file": src_file})
+                    return
+            if payload.get("foreground") is not True:
+                out({"ok":False,"needs_foreground":True,"error":"控件不支持后台操作，可申请 foreground"})
+                return
+            win.set_focus()
+            time.sleep(0.15)
             if action == "click_control":
                 if payload.get("double_click"):
                     matched.double_click_input()
@@ -245,6 +407,18 @@ def main():
         try:
             import pyautogui
             pyautogui.FAILSAFE = True
+            if payload.get("bound_input"):
+                import win32gui as gui
+                win=find_uia_window(payload.get('window_title'))
+                if not win or gui.GetForegroundWindow()!=win.handle:
+                    raise ValueError("目标窗口不在前台，已停止输入")
+                for x,y in [('x','y'),('to_x','to_y')]:
+                    if x not in payload and y not in payload:
+                        continue
+                    handle=gui.WindowFromPoint((int(payload[x]),int(payload[y])))
+                    if handle!=win.handle and not gui.IsChild(win.handle,handle):
+                        raise ValueError("坐标已超出目标窗口")
+                check_target(payload,win.handle,action,out,force=gui.GetClassName(win.handle)=="#32770")
             if action == "hotkey":
                 keys = payload.get("keys") or []
                 if isinstance(keys, str):
@@ -270,7 +444,7 @@ def main():
                 out({"ok": True, "dragged": [[x, y], [tx, ty]]})
                 return
             if action == "scroll_xy":
-                amount = int(payload.get("amount") or -500)
+                amount = max(-50,min(50,int(payload.get("amount") or -3)))
                 if payload.get("x") is not None and payload.get("y") is not None:
                     pyautogui.scroll(amount, x=int(payload["x"]), y=int(payload["y"]))
                 else:

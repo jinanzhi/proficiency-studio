@@ -3,6 +3,18 @@ const STORAGE_KEY='proficiency.lang';
 const SUPPORTED=['zh-CN','en'];
 
 const EN_DICT={
+  '读取工具结果…':'Reading tool results…',
+  '处理上下文…':'Processing context…',
+  '等待模型响应…':'Waiting for model…',
+  '正在思考…':'Thinking…',
+  '继续思考…':'Continuing reasoning…',
+  '正在回复…':'Responding…',
+  '正在重试…':'Retrying…',
+  '修复页面脚本…':'Fixing the page script…',
+  '正在绘制…':'Drawing…',
+  '读取生图说明…':'Reading the image guide…',
+  '正在调整生图参数…':'Adjusting image settings…',
+  '工具尚未执行':'Tool pending',
   '滑块标签每端最多 16 个字符，不能包含控制字符':'Each slider label can have up to 16 characters and no control characters.',
   '请填写两个不同的短标签':'Enter two different labels',
   // App & Branding

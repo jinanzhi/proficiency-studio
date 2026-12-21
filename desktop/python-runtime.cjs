@@ -9,7 +9,7 @@ function pythonCandidates(root,args){
   const candidates=bundled?[[bundled,args]]:[];
   if(process.platform!=='win32')return [...candidates,['python3',args],['python',args]];
   candidates.push(['py',['-3',...args]],['python',args]);
-  for(const base of [path.join(process.env.LOCALAPPDATA||'','Programs','Python'),process.env.USERPROFILE]){
+  for(const base of [path.join(process.env.LOCALAPPDATA||'','Programs','Python'),'C:\\',process.env.USERPROFILE]){
     if(!base||!fs.existsSync(base))continue;
     try{
       for(const dir of fs.readdirSync(base)){

@@ -6,44 +6,36 @@ function extractLeakedToolCalls(raw,allowed){
   if(!raw||!Array.isArray(allowed)||!allowed.length)return null;
   const allowSet=new Set(allowed);
   const found=[];
-  let cleaned=raw;
   const tryObj=(obj)=>{
     if(!obj||typeof obj!=='object'||Array.isArray(obj))return false;
     const fn=obj.name||obj.action||obj.tool;
-    if(!fn&&(allowSet.has('sd_paint_png')||allowSet.has('generate_image'))&&((typeof obj.prompt==='string'&&obj.prompt.trim()&&['loras','negative_prompt','upscale','cfg_scale','steps','sampler','width','height','source_attachment'].some(k=>k in obj))||obj.source_latest===true||(obj.upscale===true&&obj.source_attachment))){
-      found.push({id:'rescued_'+found.length,type:'function',function:{name:allowSet.has('sd_paint_png')?'sd_paint_png':'generate_image',arguments:JSON.stringify(obj)}});
-      return true;
-    }
     if(typeof fn!=='string'||!allowSet.has(fn))return false;
-    const argsObj=obj.arguments||obj.parameters||obj.params||obj.args;
-    const argStr=typeof argsObj==='string'?argsObj:JSON.stringify(argsObj&&typeof argsObj==='object'?argsObj:{});
+    let args=obj.arguments??obj.parameters??obj.params??obj.args;
+    if(typeof args==='string')args=JSON.parse(args);
+    if(!args||typeof args!=='object'||Array.isArray(args))return false;
+    const argStr=JSON.stringify(args);
     found.push({id:'rescued_'+found.length,type:'function',function:{name:fn,arguments:argStr}});
     return true;
   };
-  for(let i=0;i<raw.length;i++){
-    if(raw[i]!=='{')continue;
-    let depth=0,inStr=false,escCh=false,end=-1;
-    for(let j=i;j<raw.length&&j<i+12000;j++){
-      const ch=raw[j];
-      if(inStr){if(escCh)escCh=false;else if(ch==='\\')escCh=true;else if(ch==='"')inStr=false;}
-      else{if(ch==='"')inStr=true;else if(ch==='{')depth++;else if(ch==='}'){depth--;if(depth===0){end=j;break;}}}
-    }
-    if(end>i){
-      const slice=raw.slice(i,end+1);
-      try{
-        const parsed=JSON.parse(slice);
-        if(tryObj(parsed)){cleaned=cleaned.replace(slice,'');i=end;}
-      }catch{}
-    }
+  // Recover only a standalone protocol message. Prose and code examples stay text.
+  let body=raw.trim();
+  if(body.startsWith('<tool_call>')&&body.endsWith('</tool_call>')){
+    body=body.slice(11,-12).trim();
   }
+  try{
+    const parsed=JSON.parse(body);
+    const calls=Array.isArray(parsed)?parsed:[parsed];
+    if(!calls.every(tryObj))return null;
+  }catch{return null;}
   if(!found.length)return null;
-  cleaned=cleaned.replace(/```(?:json)?\s*```/gi,'').replace(/<\/?tool_call>/gi,'').trim();
-  return {toolCalls:found,cleaned};
+  return {toolCalls:found,cleaned:''};
 }
 
 function formatToolTrace(rawName,rawArgs,res,canonicalToolName){
   const name=canonicalToolName?canonicalToolName(rawName):rawName;
   let a={};try{a=typeof rawArgs==='string'?JSON.parse(rawArgs||'{}'):(rawArgs||{});}catch{}
+  if(name==='generate_3d'&&res?.ok)return '• '+(res.engine||'混元')+' → GLB · '+res.quality;
+  if(res?.rewrite_tags)return '• 生图提示词含中文 → 请改用英文标签';
   if(res?.need_lora_guide)return `• 补充 LoRA 触发词说明 → 准备重新生图`;
   if(res?.need_tool_guide)return '• 工具尚未执行 → 请读取说明后重试';
   if(res?.exitCode!==undefined&&res.exitCode!==0)return `• 调用 ${name} → 失败（退出码 ${res.exitCode}）`;
@@ -51,6 +43,7 @@ function formatToolTrace(rawName,rawArgs,res,canonicalToolName){
   const err=res?.error?`失败（${String(res.error).slice(0,80)}）`:(res?.denied?'用户已拒绝':'');
   if(err)return `• 调用 ${name} → ${err}`;
   if(name==='web_search'){
+    if(res?.images)return '• 联网搜索 · '+(res.results?.length?res.results.length+' 条资料 · ':'')+res.images.length+' 张参考图';
     const qs=Array.isArray(a.queries)&&a.queries.length?a.queries.join(' / '):(a.query||'');
     const n=Array.isArray(res?.results)?res.results.length:(Array.isArray(res?.groups)?res.groups.reduce((s,g)=>s+(g.results?.length||0),0):0);
     const af=Number(res?.auto_fetched||0);
@@ -108,6 +101,25 @@ function compactToolResult(rawName,result,canonicalToolName){
     const c={...result};delete c.svg;delete c.html;delete c.markdown;return c;
   }
   const canon=canonicalToolName?canonicalToolName(rawName):rawName;
+  if(canon==='search_files'&&result.ok&&Array.isArray(result.matches)&&result.matches.length>1){
+    const {matches,...meta}=result,files=[];
+    for(const m of matches){
+      if(!m||typeof m.path!=='string'||!Number.isInteger(m.line)||typeof m.snippet!=='string'||
+         Object.keys(m).some(k=>!['file_id','path','line','snippet'].includes(k)))return result;
+      let file=files.at(-1);
+      if(!file||file.path!==m.path||file.file_id!==m.file_id){
+        file={path:m.path,file_id:m.file_id,lines:''};files.push(file);
+      }
+      file.lines+=(file.lines?'\n':'')+m.line+': '+m.snippet;
+    }
+    const packed={...meta,files};
+    return JSON.stringify(packed).length<JSON.stringify(result).length?packed:result;
+  }
+  if(canon==='web_search'){
+    const {images,...web}=result;
+    return images?{...web,displayed:images.map(x=>x.title)}:{...web,next:'如需展示参考图，用 web_search 的 image_queries 按查到的对象搜图。'};
+  }
+  if(canon==='generate_3d'&&result.ok)return {ok:true,displayed:true,delivery:result.delivery,file:result.files[0].name};
   if(canon==='generate_image'&&result.ok){
     return {
       ok:true,

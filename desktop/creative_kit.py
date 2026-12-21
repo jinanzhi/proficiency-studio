@@ -153,7 +153,7 @@ def render_typst(
         cmd = [exe, "compile"]
         extra_fonts = list(font_paths or [])
         if os.name == "nt":
-            win_fonts = os.path.join(os.environ.get("WINDIR", ""), "Fonts")
+            win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
             if os.path.isdir(win_fonts) and win_fonts not in extra_fonts:
                 extra_fonts.append(win_fonts)
         for fp in extra_fonts:
@@ -253,6 +253,50 @@ def trace_to_svg(
     }
 
 
+def _project_path(project_dir):
+    requested = Path(project_dir)
+    workspace = Path(os.environ.get("PROFICIENCY_WORKSPACE") or Path.cwd())
+    local = Path.cwd() / requested
+    edited = workspace / requested
+    if not requested.is_absolute() and (edited / "project.godot").is_file():
+        if (local / "project.godot").is_file() and local.resolve() != edited.resolve():
+            raise ValueError("Multiple projects: use an absolute path")
+        return edited.resolve()
+    return local.resolve()
+
+
+def stage_godot_asset(filename: str, project_dir: str) -> str:
+    """Copy a session GLB into the project without replacing existing assets."""
+    source = Path(filename)
+    if source.name != filename or source.suffix.lower() != ".glb" or source.is_symlink():
+        raise ValueError("Use the generated GLB filename")
+    if not source.exists() and os.environ.get("PROFICIENCY_OUTPUT"):
+        source = Path(os.environ["PROFICIENCY_OUTPUT"]) / filename
+        if source.is_symlink():
+            raise ValueError("Invalid asset link")
+    with source.open("rb") as stream:
+        if stream.read(4) != b"glTF":
+            raise ValueError("Invalid GLB")
+    project = _project_path(project_dir)
+    if not (project / "project.godot").is_file():
+        raise ValueError("Missing project.godot")
+    folder = project / "assets"
+    folder.mkdir(exist_ok=True)
+    if folder.resolve().parent != project:
+        raise ValueError("Invalid assets directory")
+    destination = folder / filename
+    if destination.is_symlink():
+        raise ValueError("Invalid destination")
+    if destination.exists():
+        import filecmp
+        if not filecmp.cmp(source, destination, shallow=False):
+            raise FileExistsError(destination)
+    else:
+        with source.open("rb") as src, destination.open("xb") as dst:
+            shutil.copyfileobj(src, dst)
+    return "res://assets/" + filename
+
+
 def check_godot_project(project_dir: str, timeout: int = 30) -> dict[str, Any]:
     """Run Godot headless import/script check (`--headless --quit`) on a project directory."""
     exe = find_tool("godot")
@@ -261,9 +305,16 @@ def check_godot_project(project_dir: str, timeout: int = 30) -> dict[str, Any]:
             "ok": False,
             "stderr": "未找到 godot.exe。请运行 desktop\\install-creative-tools.ps1 或将 Godot 4 放入 apps\\tools\\。",
         }
-    proj = str(Path(project_dir).resolve())
+    proj = str(_project_path(project_dir))
+    flags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    imported = subprocess.run([exe, "--headless", "--path", proj, "--import"],
+                              capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=timeout, creationflags=flags)
+    if imported.returncode or "ERROR:" in imported.stderr:
+        return {"ok": False, "stage": "import", "stderr": imported.stderr[-3000:]}
     proc = subprocess.run(
         [exe, "--headless", "--path", proj, "--quit"],
+        creationflags=flags,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -272,7 +323,7 @@ def check_godot_project(project_dir: str, timeout: int = 30) -> dict[str, Any]:
     )
     out = (proc.stdout or "")[-3000:]
     err = (proc.stderr or "")[-3000:]
-    has_err = "SCRIPT ERROR" in err or "Parse Error" in err
+    has_err = "ERROR:" in err or "Parse Error" in err
     return {
         "ok": proc.returncode == 0 and not has_err,
         "returncode": proc.returncode,
@@ -290,7 +341,7 @@ def launch_godot_game(project_dir: str, scene: str | None = None) -> dict[str, A
             "ok": False,
             "stderr": "未找到 godot.exe。请运行 desktop\\install-creative-tools.ps1 或将 Godot 4 放入 apps\\tools\\。",
         }
-    proj = str(Path(project_dir).resolve())
+    proj = str(_project_path(project_dir))
     cmd = [exe, "--path", proj]
     if scene:
         cmd.append(scene)
@@ -301,138 +352,3 @@ def launch_godot_game(project_dir: str, scene: str | None = None) -> dict[str, A
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(cmd, **kwargs)
     return {"ok": True, "pid": proc.pid, "godot": exe, "project_dir": proj}
-def find_forma() -> list[str] | None:
-    """Locate portable or system-installed Forma CLI (forma.exe or npm forma-3d)."""
-    env_val = os.environ.get("FORMA_BIN", "").strip()
-    if env_val and os.path.isfile(env_val):
-        return ["cmd", "/c", env_val] if os.name == "nt" and env_val.lower().endswith(".cmd") else [env_val]
-
-    rel_candidates = (
-        ["forma.exe", "forma", "forma/forma.exe", "forma/node_modules/.bin/forma-3d.cmd", "forma/node_modules/.bin/forma.cmd"]
-        if os.name == "nt"
-        else ["forma", "forma/forma", "forma/node_modules/.bin/forma-3d", "forma/node_modules/.bin/forma"]
-    )
-    for folder in _candidate_tool_dirs():
-        for rel in rel_candidates:
-            cand = folder / rel
-            if cand.is_file():
-                s = str(cand)
-                return ["cmd", "/c", s] if os.name == "nt" and s.lower().endswith(".cmd") else [s]
-
-    for name in ("forma", "forma-3d"):
-        hit = shutil.which(name)
-        if hit:
-            return ["cmd", "/c", hit] if os.name == "nt" and hit.lower().endswith(".cmd") else [hit]
-    return None
-
-
-def forma_spec(timeout: int = 15) -> dict[str, Any]:
-    """Return Forma's concise official language specification (~485 tokens)."""
-    cmd = find_forma()
-    if not cmd:
-        return {
-            "ok": False,
-            "stderr": "未找到 Forma。请运行 desktop\install-creative-tools.ps1 或 npm install --prefix apps\tools\forma forma-3d。",
-        }
-    proc = subprocess.run(
-        [*cmd, "spec"],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout,
-    )
-    return {
-        "ok": proc.returncode == 0,
-        "stdout": (proc.stdout or "")[-6000:],
-        "stderr": (proc.stderr or "")[-2000:],
-    }
-
-
-def build_forma_model(
-    code: str,
-    output_path: str = "model.glb",
-    preview_png: str | None = "preview.png",
-    blueprint_svg: str | None = None,
-    strict: bool = True,
-    critique: bool = True,
-    timeout: int = 60,
-) -> dict[str, Any]:
-    """Compile a Forma parametric 3D script to GLB/STL/3MF/OBJ/STEP with optional 4-view preview and blueprint."""
-    cmd = find_forma()
-    if not cmd:
-        return {
-            "ok": False,
-            "output_path": output_path,
-            "stderr": "未找到 Forma。请运行 desktop\install-creative-tools.ps1 或 npm install --prefix apps\tools\forma forma-3d。",
-        }
-
-    out_abs = str(Path(output_path).resolve())
-    prev_abs = str(Path(preview_png).resolve()) if preview_png else None
-    bp_abs = str(Path(blueprint_svg).resolve()) if blueprint_svg else None
-
-    with tempfile.NamedTemporaryFile("w", suffix=".forma", encoding="utf-8", delete=False) as tf:
-        tf.write(code)
-        src_path = tf.name
-
-    try:
-        eval_cmd = [*cmd, "eval"]
-        if strict:
-            eval_cmd.append("--strict")
-        if critique:
-            eval_cmd.append("--critique")
-        eval_cmd.extend(["--out", out_abs, src_path])
-        proc = subprocess.run(
-            eval_cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-        )
-        ok = proc.returncode == 0 and Path(out_abs).is_file()
-        stdout = (proc.stdout or "")[-3000:]
-        stderr = (proc.stderr or "")[-2000:]
-
-        preview_ok = False
-        if ok and prev_abs:
-            rp = subprocess.run(
-                [*cmd, "render", "--out", prev_abs, src_path],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-            )
-            preview_ok = rp.returncode == 0 and Path(prev_abs).is_file()
-            if not preview_ok and rp.stderr:
-                stderr = (stderr + "\n" + rp.stderr).strip()[-2000:]
-
-        bp_ok = False
-        if ok and bp_abs:
-            dp = subprocess.run(
-                [*cmd, "draw", "--out", bp_abs, src_path],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=timeout,
-            )
-            bp_ok = dp.returncode == 0 and Path(bp_abs).is_file()
-            if not bp_ok and dp.stderr:
-                stderr = (stderr + "\n" + dp.stderr).strip()[-2000:]
-
-        return {
-            "ok": ok,
-            "output_path": out_abs,
-            "preview_path": prev_abs if preview_ok else None,
-            "blueprint_path": bp_abs if bp_ok else None,
-            "stdout": stdout,
-            "stderr": stderr,
-        }
-    finally:
-        try:
-            Path(src_path).unlink(missing_ok=True)
-        except OSError:
-            pass

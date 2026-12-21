@@ -112,3 +112,46 @@ test('归档索引含文本附件，组装上下文从数据库召回并输出 t
     assert.ok(result.debug.breakdown.recall.tokens>0);assert.equal(store.session(id).messages.at(-1).id,question);
   }finally{store.close();}
 });
+
+test('branch copies only the chosen prefix, attachments and referenced outputs, surviving parent removal',async t=>{
+  const fs=require('node:fs'),path=require('node:path'),root=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'fork-'));
+  const {store,id,ids}=fixture();
+  t.after(()=>{store.close();fs.rmSync(root,{recursive:true,force:true});});
+  const dir=path.join(root,'data','tool_outputs','sessions',id);
+  fs.mkdirSync(dir,{recursive:true});
+  const file=path.join(dir,'a.json');
+  fs.writeFileSync(file,'{}');fs.writeFileSync(path.join(dir,'later.json'),'1');
+  store.db.prepare('INSERT INTO attachment(id,name,mime,size,file) VALUES(?,?,?,?,?)').run('att','notes','text/plain',5,'demo');
+  store.messageAttachments(ids[0],['att']);
+  store.finishMessage(ids[1],'[tool-file:'+encodeURIComponent(file)+'|a.json]','','done');
+  const fork=require('./lib/session-fork.cjs');
+  const child=await fork(store,root,{id,messageId:ids[1]});
+  assert.equal(store.session(id).branches[0].id,child);
+  const copy=store.session(child);
+  assert.equal(copy.messages.length,2);
+  assert.equal(copy.messages[0].attachments[0].id,'att');
+  assert.equal(copy.branches[0].id,id);
+  assert.ok(!copy.messages[1].content.includes(id));
+  assert.deepEqual(fs.readdirSync(path.join(dir,'..',child)),['a.json']);
+  store.db.prepare('DELETE FROM session WHERE id=?').run(id);
+  assert.equal(store.session(child).messages.length,2);
+  assert.equal(store.session(child).branches.length,0);
+});
+test('old session data survives additive migration and queue survives restart',t=>{
+  const fs=require('node:fs'),path=require('node:path');
+  const dir=fs.mkdtempSync(path.join(require('node:os').tmpdir(),'migration-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const file=path.join(dir,'demo.sqlite');
+  let store=new WorkspaceStore(TestDatabase,file,{});
+  const id=store.sessionCreate();
+  store.addMessage(id,'user','original');
+  store.db.exec('DROP TABLE turn_queue; DROP TABLE session_branch;');
+  store.close();
+  store=new WorkspaceStore(TestDatabase,file,{});
+  assert.equal(store.session(id).messages[0].content,'original');
+  store.enqueue(id,'follow','second','local','fixture');
+  store.close();
+  store=new WorkspaceStore(TestDatabase,file,{});
+  assert.equal(store.queue(id)[0].content,'second');
+  store.close();
+});

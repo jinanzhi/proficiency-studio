@@ -36,6 +36,15 @@ function findLlamaServer(root) {
   return candidates.find(p => fs.existsSync(p)) || '';
 }
 
+const {retrievalProfile,shard}=require('./model-profile.cjs');
+function retrievalFiles(dir,rerank){
+  return fs.readdirSync(dir).filter(f=>/\.gguf$/i.test(f)&&(shard(f)?.index??1)===1)
+    .map(file=>{
+      const p=retrievalProfile(path.join(dir,file));
+      const score=rerank?(p.rerank?2:p.embedding?-1:0):p.rerank?-1:p.embedding;
+      return {file,score};
+    }).filter(x=>x.score>=0).sort((a,b)=>b.score-a.score).map(x=>x.file);
+}
 function findEmbeddingModel(root) {
   if (!root) return '';
   const dirs = [
@@ -44,12 +53,8 @@ function findEmbeddingModel(root) {
   ];
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir).filter(f => /\.gguf$/i.test(f));
-    if (files.length) {
-      const embScore = n => /embeddinggemma[-_]?2/i.test(n) ? 3 : /embeddinggemma/i.test(n) ? 2 : /qwen3.*embed|bge-m3/i.test(n) ? 1 : 0;
-      files.sort((a, b) => embScore(b) - embScore(a));
-      return path.join(dir, files[0]);
-    }
+    const files = retrievalFiles(dir,false);
+    if(files.length)return path.join(dir,files[0]);
   }
   return '';
 }
@@ -62,11 +67,8 @@ function findRerankerModel(root) {
   ];
   for (const dir of dirs) {
     if (!fs.existsSync(dir)) continue;
-    const files = fs.readdirSync(dir).filter(f => /\.gguf$/i.test(f));
-    if (files.length) {
-      files.sort((a, b) => Number(/qwen3.*rerank|bge-rerank/i.test(b)) - Number(/qwen3.*rerank|bge-rerank/i.test(a)));
-      return path.join(dir, files[0]);
-    }
+    const files = retrievalFiles(dir,true);
+    if(files.length)return path.join(dir,files[0]);
   }
   return '';
 }
@@ -199,7 +201,7 @@ async function ensureEmbeddingServer(root, signal) {
   if (embProc && embModelPath !== model) stopEmbeddingServer();
 
   embModelPath = model;
-  const isEmbGemma2 = /embeddinggemma[-_]?2/i.test(path.basename(model));
+  const isEmbGemma2 = retrievalProfile(model).gemma2;
   const args = [
     '-m', model,
     '--embedding',
@@ -246,7 +248,7 @@ async function embedTexts(root, texts, signal, { role = '' } = {}) {
   const baseUrl = await ensureEmbeddingServer(root, signal);
   if (!baseUrl) return null;
   touchIdleTimer();
-  const isEmbGemma2 = /embeddinggemma[-_]?2/i.test(path.basename(embModelPath || ''));
+  const isEmbGemma2 = retrievalProfile(embModelPath).gemma2;
   const formatItem = (t, idx) => {
     const raw = String(t || '').slice(0, isEmbGemma2 ? 2800 : 1500);
     if (!isEmbGemma2) return raw;

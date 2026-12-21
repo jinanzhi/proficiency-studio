@@ -20,18 +20,18 @@ test('getToolDefinitions respects builtinTools toggles',()=>{
   assert.match(toolSystemPrompt({generate_image:true,web_search:false,run_python:false,render_svg:false}),/get_tool_guide/);
 });
 
-test('auditAndRepairSvg never injects additive="sum" on absolute translate animations',()=>{
+test('auditAndRepairSvg preserves authored transform semantics',()=>{
   const absSvg='<svg viewBox="0 0 400 400"><g transform="translate(200, 260)"><animateTransform attributeName="transform" type="translate" values="200,260; 200,250; 200,260" dur="2s" repeatCount="indefinite"/></g></svg>';
   const rAbs=auditAndRepairSvg(absSvg);
   assert.doesNotMatch(rAbs.svg,/additive="sum"/);
 
   const relSvg='<svg viewBox="0 0 400 400"><g transform="translate(200, 260)"><animateTransform attributeName="transform" type="translate" values="0,0; 0,-8; 0,0" dur="2s" repeatCount="indefinite"/></g></svg>';
   const rRel=auditAndRepairSvg(relSvg);
-  assert.match(rRel.svg,/additive="sum"/);
+  assert.doesNotMatch(rRel.svg,/additive="sum"/);
 
   const rotSvg='<svg viewBox="0 0 400 400"><g transform="translate(200, 260)"><animateTransform attributeName="transform" type="rotate" from="0 0 0" to="360 0 0" dur="1s" repeatCount="indefinite"/></g></svg>';
   const rRot=auditAndRepairSvg(rotSvg);
-  assert.match(rRot.svg,/additive="sum"/);
+  assert.doesNotMatch(rRot.svg,/additive="sum"/);
 });
 
 test('renderSvg sanitizes scripts and event handlers',()=>{
@@ -403,6 +403,12 @@ test('buildImageGuideSnippet omits trigger words and generateImage injects selec
     assert.doesNotMatch(snippet, /trigger_alpha|trigger_beta/);
 
     const readLoraGuides = new Set();
+    for(const key of ['prompt','negative_prompt']){
+      const feedback=await generateImage(tmp,{status(){throw Error('runtime touched');}},
+        {prompt:'blue whale',[key]:'round, 蓝色'}, {readLoraGuides});
+      assert.equal(feedback.rewrite_tags,true);
+      assert.ok(feedback.error.includes(key));
+    }
     const res = await generateImage(tmp, null, { prompt: '1girl', loras: [{ name: 'StyleA', weight: 0.8 }] }, { readLoraGuides });
     assert.equal(res.ok, false);
     assert.equal(res.need_lora_guide, true);
@@ -417,10 +423,11 @@ test('buildImageGuideSnippet omits trigger words and generateImage injects selec
 test('buildSdVaeArgs disables tiling for standard res, uses 512x512 tiling for high res, and uses --taesd when enabled',()=>{
   const {buildSdVaeArgs}=require('./tools.cjs');
   assert.deepEqual(buildSdVaeArgs(832,1216),[]);
+  assert.deepEqual(buildSdVaeArgs(1280,1856,{forceTiling:true,useTaesd:true,taesdPath:'preview.safetensors'}),buildSdVaeArgs(1280,1856));
   assert.deepEqual(buildSdVaeArgs(1024,1024),[]);
   assert.deepEqual(buildSdVaeArgs(1280,1856),['--vae-tiling','--vae-tile-size','512x512','--vae-tile-overlap','0.25']);
   assert.deepEqual(buildSdVaeArgs(832,1216,{forceTiling:true}),['--vae-tiling','--vae-tile-size','512x512','--vae-tile-overlap','0.25']);
-  assert.deepEqual(buildSdVaeArgs(1024,1024,{useTaesd:true,taesdPath:'Y:\\models\\sd_vae\\taesdxl.safetensors'}),['--taesd','Y:\\models\\sd_vae\\taesdxl.safetensors']);
+  assert.deepEqual(buildSdVaeArgs(1024,1024,{useTaesd:true,taesdPath:'C:\\models\\sd_vae\\taesdxl.safetensors'}),['--taesd','C:\\models\\sd_vae\\taesdxl.safetensors']);
 });
 
 test('findTaesd detects TAESDXL in models/sd_vae and listSdModels excludes taesd files',()=>{
@@ -603,14 +610,14 @@ test('tool-protocol: 仅响应显式联网开关的首轮 tool_choice，并自�
   const msgs=[{role:'tool',content:JSON.stringify({ok:false,need_lora_guide:true,error:'请重新调用 sd_paint_png'})}];
   pruneStaleToolMessages(msgs,'generate_image',{ok:true});
   assert.doesNotMatch(msgs[0].content,/重新调用/);
-  const compact=compactToolResult('sd_paint_png',{ok:true,path:'Z:\\out\\sd_1.png',model:'m1',width:832,height:1216,prompt:'very long tag wall',markdown:'![](x)'},canonicalToolName);
+  const compact=compactToolResult('sd_paint_png',{ok:true,path:'E:\\out\\sd_1.png',model:'m1',width:832,height:1216,prompt:'very long tag wall',markdown:'![](x)'},canonicalToolName);
   assert.equal(compact.status,'completed');
   assert.equal(compact.displayed,true);
-  assert.equal(compact.path,'Z:\\out\\sd_1.png');
+  assert.equal(compact.path,'E:\\out\\sd_1.png');
   assert.equal('prompt' in compact,false);
 });
 
-test('portable Forma (forma-3d) auto-detection exposes cad_3d guide and clean 3D routing',()=>{
+test('retired Forma is not advertised even with its binary installed',()=>{
   const tmpRoot=fs.mkdtempSync(path.join(os.tmpdir(),'prof-forma-'));
   try{
     const npmBin=path.join(tmpRoot,'apps','tools','forma','node_modules','.bin');
@@ -620,17 +627,15 @@ test('portable Forma (forma-3d) auto-detection exposes cad_3d guide and clean 3D
     const defs=getToolDefinitions({run_python:true,render_svg:true},{root:tmpRoot});
     const guideDef=defs.find(d=>d.function.name==='get_tool_guide');
     const topics=guideDef.function.parameters.properties.topic.enum;
-    assert.ok(topics.includes('cad_3d'));
-    assert.match(guideDef.function.description,/cad_3d\[参数化硬表面3D/);
+    assert.ok(!topics.includes('cad_3d'));
+    assert.ok(topics.includes('blender'));
+    assert.doesNotMatch(guideDef.function.description,/cad_3d|forma/i);
     const sys=toolSystemPrompt({run_python:true,render_svg:true},tmpRoot);
-    assert.match(sys,/机械\/道具\/3D打印用 Forma\(cad_3d\)，角色\/材质\/动画用 Blender/);
+    assert.doesNotMatch(sys,/cad_3d|forma/i);
+    assert.match(sys,/blender/i);
     const {getToolGuide}=require('./tools.cjs');
-    const g1=getToolGuide('cad_3d',__dirname);
-    const g2=getToolGuide('forma',__dirname);
-    assert.equal(g1.ok,true);
-    assert.equal(g1.skill,'forma_3d');
-    assert.equal(g2.skill,'forma_3d');
-    assert.match(g1.content,/build_forma_model/);
+    assert.equal(getToolGuide('cad_3d',__dirname).ok,false);
+    assert.equal(getToolGuide('forma',__dirname).ok,false);
   }finally{
     fs.rmSync(tmpRoot,{recursive:true,force:true});
   }
@@ -645,23 +650,23 @@ test('resolveSdModelDetailed and resolveSdLoraDetailed strip guide annotations l
 });
 test('classifyPythonCode auto-approves paths inside both agent_workspace and tool_outputs while gating external paths',()=>{
   const {classifyPythonCode}=require('./tools.cjs');
-  const roots=['Z:\\prof\\data\\agent_workspace','Z:\\prof\\data\\tool_outputs'];
-  assert.equal(classifyPythonCode('p = r"Z:\\prof\\data\\tool_outputs\\sessions\\s1\\images\\sd_1.png"','',roots).needsApproval,false);
-  assert.equal(classifyPythonCode('p = r"Y:\\Users\\me\\secret.txt"','',roots).needsApproval,true);
+  const roots=['E:\\prof\\data\\agent_workspace','E:\\prof\\data\\tool_outputs'];
+  assert.equal(classifyPythonCode('p = r"E:\\prof\\data\\tool_outputs\\sessions\\s1\\images\\sd_1.png"','',roots).needsApproval,false);
+  assert.equal(classifyPythonCode('p = r"C:\\Users\\me\\secret.txt"','',roots).needsApproval,true);
 });
 test('toolSystemPrompt only injects project directory when workRoot is explicitly bound',()=>{
-  const noBind=toolSystemPrompt({local_agent:true,run_python:false,render_svg:false},'Z:\\fixture-workbench','');
-  assert.doesNotMatch(noBind,/fixture-workbench|根目录|项目目录/);
-  const bound=toolSystemPrompt({local_agent:true,run_python:false,render_svg:false},'Z:\\fixture-workbench','D:\\MyGame');
+  const noBind=toolSystemPrompt({local_agent:true,run_python:false,render_svg:false},'E:\\熟练度系统','');
+  assert.doesNotMatch(noBind,/熟练度系统|根目录|项目目录/);
+  const bound=toolSystemPrompt({local_agent:true,run_python:false,render_svg:false},'E:\\熟练度系统','D:\\MyGame');
   assert.match(bound,/项目目录：D:\\MyGame/);
-  assert.doesNotMatch(bound,/fixture-workbench/);
+  assert.doesNotMatch(bound,/熟练度系统/);
 });
 
-test('sd_paint_png description gates explicit drawing intent and web_search advertises auto-rerank',()=>{
+test('sd_paint_png description distinguishes image creation and refinement and web_search advertises auto-rerank',()=>{
   const defs=getToolDefinitions({generate_image:true,web_search:true});
   const sd=defs.find(d=>d.function.name==='sd_paint_png');
   const ws=defs.find(d=>d.function.name==='web_search');
-  assert.match(sd.function.description,/明确要求画图/);
+  assert.match(sd.function.description,/创作或精修图片/);
   assert.match(ws.function.description,/自动精排/);
 });
 test('formatToolTrace renders need_lora_guide cleanly and includes auto_fetched count for web_search',()=>{
@@ -713,4 +718,50 @@ test('Windows Markdown paths render directly and deduplicate across automatic an
   assert.equal(c.normalizeLocalCards(direct+'\n'+auto,x=>x===file).split('local-file://').length,2);
   assert.equal(c.normalizeLocalCards('~~~\n'+direct+'\n~~~'),'~~~\n'+direct+'\n~~~');
   assert.equal(c.normalizeLocalCards('![remote](https://example.org/photo.png)'),'![remote](https://example.org/photo.png)');
+});
+
+test('UCache defaults on for long runs and respects opt-out and effective steps',()=>{
+  const {buildSdCacheArgs}=require('./tools.cjs');
+  assert.deepEqual(buildSdCacheArgs(undefined,12),['--cache-mode','ucache','--cache-option','threshold=1.5']);
+  assert.deepEqual(buildSdCacheArgs({sd_ucache:false},20),[]);
+  assert.deepEqual(buildSdCacheArgs({},8).at(-1),"threshold=1.5,start=0.4,end=0.85");
+  assert.deepEqual(buildSdCacheArgs({},14,0.5),[]);
+});
+
+test('search ranks query coverage without host, date or topic overrides',()=>{
+ const {rankSearchResults}=require('./tools.cjs');
+ const hits=['https://example.org','https://wikipedia.org','https://platform.deepseek.com'].map(url=>({title:'Index',url}));
+ assert.deepEqual(rankSearchResults(hits,'Index'),hits);
+ const relevant={url:'https://example.net',title:'原文 2032'};
+ assert.deepEqual(rankSearchResults([...hits,relevant],'原文 2032'),[relevant,...hits]);
+});
+test('SVG preserves moving pivots and explicit composition',()=>{
+ const svg='<svg><g transform="translate(5 4)"><animateTransform type="rotate" additive="sum" from="0 1 2" to="30 3 4"/></g></svg>';
+ assert.equal(auditAndRepairSvg(svg).svg,svg);
+});
+test('styled SVG stays an isolated animated preview while HTML retains its own renderer',()=>{
+ const c={t:x=>x,esc:x=>x,icon:()=>'',btoa};
+ require('node:vm').runInNewContext(fs.readFileSync(path.join(__dirname,'markdown-renderer.js'),'utf8'),c);
+ const code='<svg viewBox="0 0 1 1"><style>circle{fill:red}</style><circle><animate attributeName="r" values="0;1" dur="1s"/></circle></svg>';
+ const html=c.markdown('```svg\n'+code+'\n```');
+ const data=html.match(/data:image\/svg\+xml;base64,([^"]+)/);
+ assert.ok(data);
+ const decoded=Buffer.from(data[1],'base64').toString();
+ assert.match(decoded,/<animate/);
+ assert.match(decoded,/xmlns=/);
+ assert.doesNotMatch(c.markdown('```html\n<body>'+code+'</body>\n```'),/class="svg-card"/);
+});
+test('tool memory parks only owned models under pressure and restores on failure',async()=>{
+ const {withToolMemory}=require('./tools.cjs'),events=[];
+ const st={online:true,owned:true,freeMiB:1024};
+ const runtime={status:async()=>st,stop:async()=>events.push('stop'),start:async()=>events.push('start'),ensureReady:async()=>events.push('ready')};
+ const context={runtime,lockImage:()=>events.push('lock'),unlockImage:()=>events.push('unlock')};
+ await assert.rejects(withToolMemory(context,4096,async()=>{throw Error('bad mesh')}),/bad mesh/);
+ assert.deepEqual(events,['lock','stop','start','ready','unlock']);
+ events.length=0;
+ for(const cfg of [{owned:false},{owned:true,freeMiB:6000},{sleeping:true,freeMiB:20}]){
+  Object.assign(st,cfg);
+  await withToolMemory(context,4096,async()=>events.push('run'));
+ }
+ assert.deepEqual(events,['run','run','run']);
 });

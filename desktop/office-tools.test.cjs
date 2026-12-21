@@ -6,7 +6,7 @@ test('each office format has an accessible dedicated workflow',()=>{
   const topics=getToolDefinitions().find(x=>x.function.name==='get_tool_guide').function.parameters.properties.topic.enum;
   for(const [module,topic] of Object.entries({docx:'docx',pptx:'pptx',openpyxl:'xlsx',reportlab:'pdf',pypdf:'pdf'})){
     assert.ok(topics.includes(topic));
-    assert.deepEqual(requiredGuides('run_python',{code:'import '+module}),[topic]);
+    assert.deepEqual(requiredGuides('run_python',{code:'import '+module}),[]);
     const guide=getToolGuide(topic);
     assert.ok(guide.ok&&guide.api);
     assert.match(JSON.stringify(guide),/office_tasks|openpyxl/);
